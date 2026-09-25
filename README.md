@@ -65,6 +65,20 @@ The goal for this sample is to demonstrate some of the principles and patterns d
 - Development Process for Azure-Hosted ASP.NET Core Apps
 - Azure Hosting Recommendations for ASP.NET Core Web Apps
 
+## MY work with Azure
+
+### Update Azure_credentials secret
+template:
+```
+{
+  "clientId": "<application-client-id>",
+  "clientSecret": "<new-secret-value>",
+  "subscriptionId": "<subscription-id>",
+  "tenantId": "<tenant-id>"
+}
+```
+tenant id: https://portal.azure.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Overview
+
 ## Running the sample using Azd template
 
 The store's home page should look like this:

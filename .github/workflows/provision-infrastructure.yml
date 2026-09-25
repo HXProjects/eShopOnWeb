@@ -1,0 +1,51 @@
+name: Provision Infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: 'E[istent Resource Group name'
+        required: true
+        type: string
+      location:
+        description: 'Primary region (Web #1)'
+        required: true
+        default: 'eastus'
+        type: string
+      location2:
+        description: 'Secondary region (Web #2 + PublicApi)'
+        required: true
+        default: 'westus2'
+        type: string
+      environment_name:
+        description: 'Environment name (used for resource naming)'
+        required: true
+        default: 'eshop'
+        type: string
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy Bicep template
+        run: |
+          az deployment group create \
+            --resource-group ${{ inputs.resource_group }} \
+            --template-file infra/main.bicep \
+            --parameters \
+              environmentName=${{ inputs.environment_name }} \
+              location=${{ inputs.location }} \
+              location2=${{ inputs.location2 }} \
+            --output table

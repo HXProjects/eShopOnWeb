@@ -17,7 +17,7 @@ param runtimeNameAndVersion string = '${runtimeName}|${runtimeVersion}'
 param runtimeVersion string
 
 // Microsoft.Web/sites Properties
-param kind string = 'app,linux'
+param kind string = 'app'
 
 // Microsoft.Web/sites/config
 param allowedOrigins array = []
@@ -27,7 +27,8 @@ param appSettings object = {}
 param clientAffinityEnabled bool = false
 param enableOryxBuild bool = contains(kind, 'linux')
 param functionAppScaleLimit int = -1
-param linuxFxVersion string = runtimeNameAndVersion
+param linuxFxVersion string = contains(kind, 'linux') ? runtimeNameAndVersion : ''
+param netFrameworkVersion string = !contains(kind, 'linux') ? 'v10.0' : ''
 param minimumElasticInstanceCount int = -1
 param numberOfWorkers int = -1
 param scmDoBuildDuringDeployment bool = false
@@ -44,6 +45,7 @@ resource appService 'Microsoft.Web/sites@2022-03-01' = {
     serverFarmId: appServicePlanId
     siteConfig: {
       linuxFxVersion: linuxFxVersion
+      netFrameworkVersion: !empty(netFrameworkVersion) ? netFrameworkVersion : null
       alwaysOn: alwaysOn
       ftpsState: ftpsState
       minTlsVersion: '1.2'
