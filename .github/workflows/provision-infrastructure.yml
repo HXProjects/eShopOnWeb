@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       resource_group:
-        description: 'E[istent Resource Group name'
+        description: 'Existent Resource Group name'
         required: true
         type: string
       location:
