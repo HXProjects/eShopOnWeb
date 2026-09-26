@@ -1,144 +1,278 @@
-targetScope = 'subscription'
+targetScope = 'resourceGroup'
 
 @minLength(1)
 @maxLength(64)
-@description('Name of the the environment which is used to generate a short unique hash used in all resources.')
+@description('Name of the environment, used to generate unique resource names.')
 param environmentName string
 
 @minLength(1)
-@description('Primary location for all resources')
-param location string
+@description('Primary location for Web #1')
+param location string = resourceGroup().location
 
-// Optional parameters to override the default azd resource naming conventions. Update the main.parameters.json file to provide values. e.g.,:
-// "resourceGroupName": {
-//      "value": "myGroupName"
-// }
-param resourceGroupName string = ''
-param webServiceName string = ''
-param catalogDatabaseName string = 'catalogDatabase'
-param catalogDatabaseServerName string = ''
-param identityDatabaseName string = 'identityDatabase'
-param identityDatabaseServerName string = ''
-param appServicePlanName string = ''
-param keyVaultName string = ''
-
-@description('Id of the user or app to assign application roles')
-param principalId string = ''
-
-@secure()
-@description('SQL Server administrator password')
-param sqlAdminPassword string
-
-@secure()
-@description('Application user password')
-param appUserPassword string
+@minLength(1)
+@description('Secondary location for Web #2')
+param location2 string
 
 var abbrs = loadJsonContent('./abbreviations.json')
-var resourceToken = toLower(uniqueString(subscription().id, environmentName, location))
+var resourceToken = toLower(uniqueString(resourceGroup().id, environmentName))
 var tags = { 'azd-env-name': environmentName }
 
-// Organize resources in a resource group
-resource rg 'Microsoft.Resources/resourceGroups@2021-04-01' = {
-  name: !empty(resourceGroupName) ? resourceGroupName : '${abbrs.resourcesResourceGroups}${environmentName}'
-  location: location
-  tags: tags
-}
-
-// The application frontend
-module web './core/host/appservice.bicep' = {
-  name: 'web'
-  scope: rg
+// App Service Plan — Region 1 (Web #1)
+module appServicePlan1 './core/host/appserviceplan.bicep' = {
+  name: 'appserviceplan1'
   params: {
-    name: !empty(webServiceName) ? webServiceName : '${abbrs.webSitesAppService}web-${resourceToken}'
-    location: location
-    appServicePlanId: appServicePlan.outputs.id
-    keyVaultName: keyVault.outputs.name
-    runtimeName: 'dotnetcore'
-    runtimeVersion: '9.0'
-    tags: union(tags, { 'azd-service-name': 'web' })
-    appSettings: {
-      AZURE_SQL_CATALOG_CONNECTION_STRING_KEY: 'AZURE-SQL-CATALOG-CONNECTION-STRING'
-      AZURE_SQL_IDENTITY_CONNECTION_STRING_KEY: 'AZURE-SQL-IDENTITY-CONNECTION-STRING'
-      AZURE_KEY_VAULT_ENDPOINT: keyVault.outputs.endpoint
-    }
-  }
-}
-
-module apiKeyVaultAccess './core/security/keyvault-access.bicep' = {
-  name: 'api-keyvault-access'
-  scope: rg
-  params: {
-    keyVaultName: keyVault.outputs.name
-    principalId: web.outputs.identityPrincipalId
-  }
-}
-
-// The application database: Catalog
-module catalogDb './core/database/sqlserver/sqlserver.bicep' = {
-  name: 'sql-catalog'
-  scope: rg
-  params: {
-    name: !empty(catalogDatabaseServerName) ? catalogDatabaseServerName : '${abbrs.sqlServers}catalog-${resourceToken}'
-    databaseName: catalogDatabaseName
-    location: location
-    tags: tags
-    sqlAdminPassword: sqlAdminPassword
-    appUserPassword: appUserPassword
-    keyVaultName: keyVault.outputs.name
-    connectionStringKey: 'AZURE-SQL-CATALOG-CONNECTION-STRING'
-  }
-}
-
-// The application database: Identity
-module identityDb './core/database/sqlserver/sqlserver.bicep' = {
-  name: 'sql-identity'
-  scope: rg
-  params: {
-    name: !empty(identityDatabaseServerName) ? identityDatabaseServerName : '${abbrs.sqlServers}identity-${resourceToken}'
-    databaseName: identityDatabaseName
-    location: location
-    tags: tags
-    sqlAdminPassword: sqlAdminPassword
-    appUserPassword: appUserPassword
-    keyVaultName: keyVault.outputs.name
-    connectionStringKey: 'AZURE-SQL-IDENTITY-CONNECTION-STRING'
-  }
-}
-
-// Store secrets in a keyvault
-module keyVault './core/security/keyvault.bicep' = {
-  name: 'keyvault'
-  scope: rg
-  params: {
-    name: !empty(keyVaultName) ? keyVaultName : '${abbrs.keyVaultVaults}${resourceToken}'
-    location: location
-    tags: tags
-    principalId: principalId
-  }
-}
-
-// Create an App Service Plan to group applications under the same payment plan and SKU
-module appServicePlan './core/host/appserviceplan.bicep' = {
-  name: 'appserviceplan'
-  scope: rg
-  params: {
-    name: !empty(appServicePlanName) ? appServicePlanName : '${abbrs.webServerFarms}${resourceToken}'
+    name: '${abbrs.webServerFarms}1-${resourceToken}'
     location: location
     tags: tags
     sku: {
-      name: 'B1'
+      name: 'S1'
     }
   }
 }
 
-// Data outputs
-output AZURE_SQL_CATALOG_CONNECTION_STRING_KEY string = catalogDb.outputs.connectionStringKey
-output AZURE_SQL_IDENTITY_CONNECTION_STRING_KEY string = identityDb.outputs.connectionStringKey
-output AZURE_SQL_CATALOG_DATABASE_NAME string = catalogDb.outputs.databaseName
-output AZURE_SQL_IDENTITY_DATABASE_NAME string = identityDb.outputs.databaseName
+// App Service Plan — Region 2 (Web #2 + PublicApi)
+module appServicePlan2 './core/host/appserviceplan.bicep' = {
+  name: 'appserviceplan2'
+  params: {
+    name: '${abbrs.webServerFarms}2-${resourceToken}'
+    location: location2
+    tags: tags
+    perSiteScaling: true
+    sku: {
+      name: 'S1'
+    }
+  }
+}
 
-// App outputs
-output AZURE_LOCATION string = location
-output AZURE_TENANT_ID string = tenant().tenantId
-output AZURE_KEY_VAULT_ENDPOINT string = keyVault.outputs.endpoint
-output AZURE_KEY_VAULT_NAME string = keyVault.outputs.name
+// Web App #1 — Region 1
+module web1 './core/host/appservice.bicep' = {
+  name: 'web1'
+  params: {
+    name: '${abbrs.webSitesAppService}web1-${resourceToken}'
+    location: location
+    tags: union(tags, { 'azd-service-name': 'web' })
+    appServicePlanId: appServicePlan1.outputs.id
+    runtimeName: 'dotnetcore'
+    runtimeVersion: '10.0'
+    appSettings: {
+      UseOnlyInMemoryDatabase: 'true'
+    }
+  }
+}
+
+// Deployment slot on Web #1
+resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
+  name: '${abbrs.webSitesAppService}web1-${resourceToken}/staging'
+  location: location
+  tags: union(tags, { 'azd-service-name': 'web' })
+  kind: 'app'
+  properties: {
+    serverFarmId: appServicePlan1.outputs.id
+    siteConfig: {
+      netFrameworkVersion: 'v10.0'
+      alwaysOn: true
+      ftpsState: 'FtpsOnly'
+      minTlsVersion: '1.2'
+      appSettings: [
+        {
+          name: 'UseOnlyInMemoryDatabase'
+          value: 'true'
+        }
+      ]
+    }
+    httpsOnly: true
+  }
+  dependsOn: [
+    web1
+  ]
+}
+
+// Deployment slot on Web #2
+resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
+  name: '${abbrs.webSitesAppService}web2-${resourceToken}/staging'
+  location: location2
+  tags: union(tags, { 'azd-service-name': 'web2' })
+  kind: 'app'
+  properties: {
+    serverFarmId: appServicePlan2.outputs.id
+    siteConfig: {
+      netFrameworkVersion: 'v10.0'
+      alwaysOn: true
+      ftpsState: 'FtpsOnly'
+      minTlsVersion: '1.2'
+      appSettings: [
+        {
+          name: 'UseOnlyInMemoryDatabase'
+          value: 'true'
+        }
+      ]
+    }
+    httpsOnly: true
+  }
+  dependsOn: [
+    web2
+  ]
+}
+
+// Web App #2 — Region 2
+module web2 './core/host/appservice.bicep' = {
+  name: 'web2'
+  params: {
+    name: '${abbrs.webSitesAppService}web2-${resourceToken}'
+    location: location2
+    tags: union(tags, { 'azd-service-name': 'web2' })
+    appServicePlanId: appServicePlan2.outputs.id
+    runtimeName: 'dotnetcore'
+    runtimeVersion: '10.0'
+    appSettings: {
+      UseOnlyInMemoryDatabase: 'true'
+    }
+  }
+}
+
+// PublicApi App — Region 2
+module publicApi './core/host/appservice.bicep' = {
+  name: 'publicapi'
+  params: {
+    name: '${abbrs.webSitesAppService}api-${resourceToken}'
+    location: location2
+    tags: union(tags, { 'azd-service-name': 'publicapi' })
+    appServicePlanId: appServicePlan2.outputs.id
+    runtimeName: 'dotnetcore'
+    runtimeVersion: '10.0'
+    numberOfWorkers: 3
+    appSettings: {
+      UseOnlyInMemoryDatabase: 'true'
+    }
+  }
+}
+
+// Deployment slot on PublicApi
+resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
+  name: '${abbrs.webSitesAppService}api-${resourceToken}/staging'
+  location: location2
+  tags: union(tags, { 'azd-service-name': 'publicapi' })
+  kind: 'app'
+  properties: {
+    serverFarmId: appServicePlan2.outputs.id
+    siteConfig: {
+      netFrameworkVersion: 'v10.0'
+      alwaysOn: true
+      ftpsState: 'FtpsOnly'
+      minTlsVersion: '1.2'
+      appSettings: [
+        {
+          name: 'UseOnlyInMemoryDatabase'
+          value: 'true'
+        }
+      ]
+    }
+    httpsOnly: true
+  }
+  dependsOn: [
+    publicApi
+  ]
+}
+
+// Auto-scale for App Service Plan 2 (covers Web #2 + PublicApi)
+resource autoScalePlan2 'Microsoft.Insights/autoscalesettings@2022-10-01' = {
+  name: 'autoscale-plan2-${resourceToken}'
+  location: location2
+  tags: tags
+  properties: {
+    enabled: true
+    targetResourceUri: appServicePlan2.outputs.id
+    profiles: [
+      {
+        name: 'default'
+        capacity: {
+          minimum: '1'
+          maximum: '3'
+          default: '1'
+        }
+        rules: [
+          {
+            metricTrigger: {
+              metricName: 'CpuPercentage'
+              metricResourceUri: appServicePlan2.outputs.id
+              timeGrain: 'PT1M'
+              statistic: 'Average'
+              timeWindow: 'PT5M'
+              timeAggregation: 'Average'
+              operator: 'GreaterThan'
+              threshold: 70
+            }
+            scaleAction: {
+              direction: 'Increase'
+              type: 'ChangeCount'
+              value: '1'
+              cooldown: 'PT5M'
+            }
+          }
+          {
+            metricTrigger: {
+              metricName: 'CpuPercentage'
+              metricResourceUri: appServicePlan2.outputs.id
+              timeGrain: 'PT1M'
+              statistic: 'Average'
+              timeWindow: 'PT5M'
+              timeAggregation: 'Average'
+              operator: 'LessThan'
+              threshold: 30
+            }
+            scaleAction: {
+              direction: 'Decrease'
+              type: 'ChangeCount'
+              value: '1'
+              cooldown: 'PT5M'
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
+
+// Traffic Manager Profile
+resource trafficManagerProfile 'Microsoft.Network/trafficmanagerprofiles@2022-04-01' = {
+  name: 'tm-${resourceToken}'
+  location: 'global'
+  tags: tags
+  properties: {
+    trafficRoutingMethod: 'Performance'
+    dnsConfig: {
+      relativeName: 'tm-${resourceToken}'
+      ttl: 60
+    }
+    monitorConfig: {
+      protocol: 'HTTPS'
+      port: 443
+      path: '/'
+    }
+    endpoints: [
+      {
+        name: 'web1-endpoint'
+        type: 'Microsoft.Network/trafficManagerProfiles/externalEndpoints'
+        properties: {
+          target: web1.outputs.uri
+          endpointStatus: 'Enabled'
+          endpointLocation: location
+        }
+      }
+      {
+        name: 'web2-endpoint'
+        type: 'Microsoft.Network/trafficManagerProfiles/externalEndpoints'
+        properties: {
+          target: web2.outputs.uri
+          endpointStatus: 'Enabled'
+          endpointLocation: location2
+        }
+      }
+    ]
+  }
+}
+
+output WEB1_URL string = web1.outputs.uri
+output WEB2_URL string = web2.outputs.uri
+output PUBLICAPI_URL string = publicApi.outputs.uri
+output TRAFFIC_MANAGER_URL string = 'https://${trafficManagerProfile.properties.dnsConfig.fqdn}'

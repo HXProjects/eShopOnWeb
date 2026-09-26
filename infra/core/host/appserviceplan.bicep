@@ -3,7 +3,8 @@ param location string = resourceGroup().location
 param tags object = {}
 
 param kind string = ''
-param reserved bool = true
+param reserved bool = false
+param perSiteScaling bool = false
 param sku object
 
 resource appServicePlan 'Microsoft.Web/serverfarms@2022-03-01' = {
@@ -14,6 +15,7 @@ resource appServicePlan 'Microsoft.Web/serverfarms@2022-03-01' = {
   kind: kind
   properties: {
     reserved: reserved
+    perSiteScaling: perSiteScaling
   }
 }
 
