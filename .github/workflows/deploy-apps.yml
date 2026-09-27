@@ -70,7 +70,7 @@ jobs:
             --query properties.outputs \
             2>/dev/null || true)
 
-          RESOURCE_TOKEN=$(echo "${{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
+          RESOURCE_TOKEN=$(echo "${{ inputs.resource_group }}{{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
           RG_ID=$(az group show --name ${{ inputs.resource_group }} --query id -o tsv)
           RESOURCE_TOKEN=$(echo "${RG_ID}${{ inputs.environment_name }}" | sha256sum | cut -c1-13)
 
