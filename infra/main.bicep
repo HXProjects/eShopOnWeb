@@ -1,8 +1,8 @@
 targetScope = 'resourceGroup'
 
 @minLength(1)
-@maxLength(64)
-@description('Name of the environment, used to generate unique resource names.')
+@maxLength(40)
+@description('Name suffix for all resources. Must be globally unique (App Service / Traffic Manager DNS names); lowercase letters, digits and hyphens.')
 param environmentName string
 
 @minLength(1)
@@ -14,7 +14,7 @@ param location string = resourceGroup().location
 param location2 string
 
 var abbrs = loadJsonContent('./abbreviations.json')
-var resourceToken = toLower(uniqueString(resourceGroup().id, environmentName))
+var resourceToken = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
 
 // App Service Plan — Region 1 (Web #1)
