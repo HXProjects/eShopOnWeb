@@ -108,43 +108,45 @@ jobs:
             --src-path api.zip \
             --type zip
 
-  #swap-to-production:
-  #  runs-on: ubuntu-latest
-  #  needs: deploy-staging
-  #  steps:
-  #    - name: Azure login
-  #      uses: azure/login@v2
-  #      with:
-  #        creds: ${{ secrets.AZURE_CREDENTIALS }}
-#
-  #    - name: Resolve app names
-  #      id: names
-  #      run: |
-  #        TOKEN=$(echo "${{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
-  #        echo "web1_name=app-web1-${TOKEN}" >> $GITHUB_OUTPUT
-  #        echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
-  #        echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
-#
-  #    - name: Swap Web #1 staging to production
-  #      run: |
-  #        az webapp deployment slot swap \
-  #          --resource-group ${{ inputs.resource_group }} \
-  #          --name ${{ steps.names.outputs.web1_name }} \
-  #          --slot staging \
-  #          --target-slot production
-#
-  #    - name: Swap Web #2 staging to production
-  #      run: |
-  #        az webapp deployment slot swap \
-  #          --resource-group ${{ inputs.resource_group }} \
-  #          --name ${{ steps.names.outputs.web2_name }} \
-  #          --slot staging \
-  #          --target-slot production
-#
-  #    - name: Swap PublicApi staging to production
-  #      run: |
-  #        az webapp deployment slot swap \
-  #          --resource-group ${{ inputs.resource_group }} \
-  #          --name ${{ steps.names.outputs.api_name }} \
-  #          --slot staging \
-  #          --target-slot production
+  swap-to-production:
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    # Pauses for manual approval if the 'production' environment has required reviewers
+    environment: production
+    steps:
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Resolve app names
+        id: names
+        run: |
+          TOKEN=$(echo "${{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
+          echo "web1_name=app-web1-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
+
+      - name: Swap Web #1 staging to production
+        run: |
+          az webapp deployment slot swap \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.web1_name }} \
+            --slot staging \
+            --target-slot production
+
+      - name: Swap Web #2 staging to production
+        run: |
+          az webapp deployment slot swap \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.web2_name }} \
+            --slot staging \
+            --target-slot production
+
+      - name: Swap PublicApi staging to production
+        run: |
+          az webapp deployment slot swap \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.api_name }} \
+            --slot staging \
+            --target-slot production
