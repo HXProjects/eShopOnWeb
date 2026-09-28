@@ -1,0 +1,69 @@
+name: Destroy Infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: 'Resource Group name'
+        required: true
+        type: string
+      environment_name:
+        description: 'Environment name to remove (matches azd-env-name tag)'
+        required: true
+        type: string
+      confirm:
+        description: 'Type the environment name again to confirm deletion'
+        required: true
+        type: string
+
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate confirmation
+        if: ${{ inputs.confirm != inputs.environment_name }}
+        run: |
+          echo "Confirmation does not match environment_name. Aborting."
+          exit 1
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: List resources to delete
+        run: |
+          az resource list \
+            --resource-group "${{ inputs.resource_group }}" \
+            --tag azd-env-name="${{ inputs.environment_name }}" \
+            --query "[].{name:name, type:type}" -o table
+
+      - name: Delete resources in dependency order
+        env:
+          RG: ${{ inputs.resource_group }}
+          ENV_NAME: ${{ inputs.environment_name }}
+        run: |
+          set -euo pipefail
+          # Dependents first: plans can't be deleted while sites or autoscale reference them
+          for TYPE in \
+            Microsoft.Network/trafficmanagerprofiles \
+            Microsoft.Insights/autoscalesettings \
+            Microsoft.Web/sites/slots \
+            Microsoft.Web/sites \
+            Microsoft.Web/serverFarms
+          do
+            IDS=$(az resource list -g "$RG" --tag azd-env-name="$ENV_NAME" \
+              --query "[?type=='$TYPE'].id" -o tsv)
+            if [ -n "$IDS" ]; then
+              echo "Deleting $TYPE:"
+              echo "$IDS"
+              az resource delete --ids $IDS
+            fi
+          done
+
+      - name: Show remaining tagged resources
+        run: |
+          az resource list \
+            --resource-group "${{ inputs.resource_group }}" \
+            --tag azd-env-name="${{ inputs.environment_name }}" \
+            -o table

@@ -9,9 +9,6 @@ builder
         .WithReference(seq)
         .WaitFor(seq);
 
-builder
-    .AddProject<Projects.Web>(nameof(Projects.Web).ToLower())
-        .WithReference(seq)
-        .WaitFor(seq);
+builder.AddProject<Projects.Web>(nameof(Projects.Web).ToLower());
 
 builder.Build().Run();
