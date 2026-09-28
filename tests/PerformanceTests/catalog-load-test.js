@@ -4,10 +4,11 @@ import { check, sleep } from 'k6';
 const BASE_URL = __ENV.API_URL;
 
 export const options = {
+  // Hold long enough for the 5-min avg CPU > 70% autoscale rule on plan 2 to fire
   stages: [
-    { duration: '1m', target: 50 },
-    { duration: '3m', target: 50 },
-    { duration: '1m', target: 0 },
+    { duration: '2m', target: 300 },
+    { duration: '15m', target: 300 },
+    { duration: '2m', target: 0 },
   ],
   thresholds: {
     http_req_failed: ['rate<0.05'],
@@ -30,5 +31,5 @@ export default function () {
     'response time < 2s': (r) => r.timings.duration < 2000,
   });
 
-  sleep(0.5);
+  sleep(0.1);
 }
