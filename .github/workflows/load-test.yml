@@ -1,0 +1,37 @@
+name: Load Test PublicApi
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'PublicApi base URL (e.g. https://app-api-xxx.azurewebsites.net)'
+        required: true
+        type: string
+
+jobs:
+  load-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install k6
+        run: |
+          curl -s https://dl.k6.io/key.gpg | sudo apt-key add -
+          echo "deb https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update && sudo apt-get install -y k6
+
+      - name: Run load test
+        run: |
+          k6 run \
+            --env API_URL=${{ inputs.api_url }} \
+            --out json=results.json \
+            tests/PerformanceTests/catalog-load-test.js
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-results
+          path: results.json
