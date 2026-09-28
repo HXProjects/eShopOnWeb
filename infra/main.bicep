@@ -252,20 +252,18 @@ resource trafficManagerProfile 'Microsoft.Network/trafficmanagerprofiles@2022-04
     endpoints: [
       {
         name: 'web1-endpoint'
-        type: 'Microsoft.Network/trafficManagerProfiles/externalEndpoints'
+        type: 'Microsoft.Network/trafficManagerProfiles/azureEndpoints'
         properties: {
-          target: replace(web1.outputs.uri, 'https://', '')
+          targetResourceId: resourceId('Microsoft.Web/sites', web1.outputs.name)
           endpointStatus: 'Enabled'
-          endpointLocation: location
         }
       }
       {
         name: 'web2-endpoint'
-        type: 'Microsoft.Network/trafficManagerProfiles/externalEndpoints'
+        type: 'Microsoft.Network/trafficManagerProfiles/azureEndpoints'
         properties: {
-          target: replace(web2.outputs.uri, 'https://', '')
+          targetResourceId: resourceId('Microsoft.Web/sites', web2.outputs.name)
           endpointStatus: 'Enabled'
-          endpointLocation: location2
         }
       }
     ]
