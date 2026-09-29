@@ -1,4 +1,4 @@
-name: Provision Infrastructure
+name: 1 Provision Infrastructure
 
 on:
   workflow_dispatch:
