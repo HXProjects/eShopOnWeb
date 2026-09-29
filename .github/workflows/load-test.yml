@@ -1,4 +1,4 @@
-name: Load Test PublicApi
+name: 3 Load Test PublicApi
 
 on:
   workflow_dispatch:

@@ -1,4 +1,4 @@
-name: Deploy Applications
+name: 2 Deploy Applications
 
 on:
   workflow_dispatch:
