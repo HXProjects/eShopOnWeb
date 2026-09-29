@@ -32,11 +32,13 @@ jobs:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: List resources to delete
+        env:
+          RG: ${{ inputs.resource_group }}
+          ENV_NAME: ${{ inputs.environment_name }}
         run: |
           az resource list \
-            --resource-group "${{ inputs.resource_group }}" \
-            --tag azd-env-name="${{ inputs.environment_name }}" \
-            --query "[].{name:name, type:type}" -o table
+            --resource-group "$RG" \
+            --query "[?tags.\"azd-env-name\"=='${ENV_NAME}'].{name:name, type:type}" -o table
 
       - name: Delete resources in dependency order
         env:
@@ -44,16 +46,19 @@ jobs:
           ENV_NAME: ${{ inputs.environment_name }}
         run: |
           set -euo pipefail
+          TAGGED_RESOURCES=$(az resource list \
+            --resource-group "$RG" \
+            --query "[?tags.\"azd-env-name\"=='${ENV_NAME}'].[type, id]" -o tsv)
+
           # Dependents first: plans can't be deleted while sites or autoscale reference them
           for TYPE in \
-            Microsoft.Network/trafficmanagerprofiles \
-            Microsoft.Insights/autoscalesettings \
-            Microsoft.Web/sites/slots \
-            Microsoft.Web/sites \
-            Microsoft.Web/serverFarms
+            microsoft.network/trafficmanagerprofiles \
+            microsoft.insights/autoscalesettings \
+            microsoft.web/sites/slots \
+            microsoft.web/sites \
+            microsoft.web/serverfarms
           do
-            IDS=$(az resource list -g "$RG" --tag azd-env-name="$ENV_NAME" \
-              --query "[?type=='$TYPE'].id" -o tsv)
+            IDS=$(echo "$TAGGED_RESOURCES" | awk -v type="$TYPE" 'tolower($1) == type { print $2 }')
             if [ -n "$IDS" ]; then
               echo "Deleting $TYPE:"
               echo "$IDS"
@@ -62,8 +67,10 @@ jobs:
           done
 
       - name: Show remaining tagged resources
+        env:
+          RG: ${{ inputs.resource_group }}
+          ENV_NAME: ${{ inputs.environment_name }}
         run: |
           az resource list \
-            --resource-group "${{ inputs.resource_group }}" \
-            --tag azd-env-name="${{ inputs.environment_name }}" \
-            -o table
+            --resource-group "$RG" \
+            --query "[?tags.\"azd-env-name\"=='${ENV_NAME}'].{name:name, type:type}" -o table
