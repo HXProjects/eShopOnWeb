@@ -23,9 +23,15 @@ jobs:
           sudo apt-get update && sudo apt-get install -y k6
 
       - name: Run load test
+        env:
+          API_URL_INPUT: ${{ inputs.api_url }}
         run: |
+          API_URL=$(echo "$API_URL_INPUT" | xargs)
+          [[ "$API_URL" =~ ^https?:// ]] || API_URL="https://$API_URL"
+          API_URL="${API_URL%/}"
+          echo "Target: $API_URL"
           k6 run \
-            --env API_URL=${{ inputs.api_url }} \
+            --env API_URL="$API_URL" \
             --out json=results.json \
             tests/PerformanceTests/catalog-load-test.js
 
