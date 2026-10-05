@@ -78,6 +78,7 @@ template:
 }
 ```
 tenant id: https://portal.azure.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Overview
+subscriptions: https://portal.azure.com/#servicemenu/Microsoft_Azure_Resources/ResourceManager/subscriptions
 
 ## Running the sample using Azd template
 

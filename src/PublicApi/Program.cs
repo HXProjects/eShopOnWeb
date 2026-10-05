@@ -18,6 +18,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Add service defaults & Aspire components.
 builder.AddAspireServiceDefaults();
+builder.Logging.AddFilter("Microsoft.eShopWeb.PublicApi", LogLevel.Information);
 
 builder.Services.AddFastEndpoints();
 
