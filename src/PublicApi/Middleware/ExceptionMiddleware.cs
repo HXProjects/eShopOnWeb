@@ -28,7 +28,7 @@ public class ExceptionMiddleware
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, ex.Message);
+            _logger.LogError(ex, "Error in middleware");
             await HandleExceptionAsync(httpContext, ex);        
         }
     }
