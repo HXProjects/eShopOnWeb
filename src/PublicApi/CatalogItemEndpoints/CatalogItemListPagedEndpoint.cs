@@ -61,6 +61,7 @@ public class CatalogItemListPagedEndpoint(IRepository<CatalogItem> itemRepositor
             response.PageCount = totalItems > 0 ? 1 : 0;
         }
 
+        throw new Exception("Cannot move further");
         return response;
     }
 }
