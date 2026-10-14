@@ -1,4 +1,5 @@
-﻿using BlazorShared;
+﻿using System;
+using BlazorShared;
 using FastEndpoints;
 using FastEndpoints.Swagger;
 using Microsoft.AspNetCore.Builder;
@@ -18,7 +19,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Add service defaults & Aspire components.
 builder.AddAspireServiceDefaults();
-
+builder.Logging.AddFilter("Microsoft.eShopWeb.PublicApi", LogLevel.Information);
 builder.Services.AddFastEndpoints();
 
 // Use to force loading of appsettings.json of test project

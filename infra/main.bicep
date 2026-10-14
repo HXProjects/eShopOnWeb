@@ -17,6 +17,29 @@ var abbrs = loadJsonContent('./abbreviations.json')
 var resourceToken = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
 
+resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+  name: 'log-${resourceToken}'
+  location: location2
+  tags: tags
+  properties: {
+    sku: {
+      name: 'PerGB2018'
+    }
+    retentionInDays: 30
+  }
+}
+
+resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
+  name: 'appi-publicapi-${resourceToken}'
+  location: location2
+  tags: tags
+  kind: 'web'
+  properties: {
+    Application_Type: 'web'
+    WorkspaceResourceId: logAnalyticsWorkspace.id
+  }
+}
+
 // App Service Plan — Region 1 (Web #1)
 module appServicePlan1 './core/host/appserviceplan.bicep' = {
   name: 'appserviceplan1'
@@ -138,6 +161,7 @@ module publicApi './core/host/appservice.bicep' = {
     location: location2
     tags: union(tags, { 'azd-service-name': 'publicapi' })
     appServicePlanId: appServicePlan2.outputs.id
+    applicationInsightsName: applicationInsights.name
     runtimeName: 'dotnetcore'
     runtimeVersion: '10.0'
     numberOfWorkers: 3
@@ -164,6 +188,10 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         {
           name: 'UseOnlyInMemoryDatabase'
           value: 'true'
+        }
+        {
+          name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
+          value: applicationInsights.properties.ConnectionString
         }
       ]
     }
@@ -274,3 +302,5 @@ output WEB1_URL string = web1.outputs.uri
 output WEB2_URL string = web2.outputs.uri
 output PUBLICAPI_URL string = publicApi.outputs.uri
 output TRAFFIC_MANAGER_URL string = 'https://${trafficManagerProfile.properties.dnsConfig.fqdn}'
+output APPLICATIONINSIGHTS_RESOURCE_ID string = applicationInsights.id
+output LOG_ANALYTICS_WORKSPACE_ID string = logAnalyticsWorkspace.id
