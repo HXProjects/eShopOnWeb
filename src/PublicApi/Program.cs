@@ -20,7 +20,6 @@ var builder = WebApplication.CreateBuilder(args);
 // Add service defaults & Aspire components.
 builder.AddAspireServiceDefaults();
 builder.Logging.AddFilter("Microsoft.eShopWeb.PublicApi", LogLevel.Information);
-throw new Exception("Cannot move further start");
 builder.Services.AddFastEndpoints();
 
 // Use to force loading of appsettings.json of test project
