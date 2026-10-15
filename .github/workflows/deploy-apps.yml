@@ -14,12 +14,8 @@ on:
         type: string
 
 jobs:
-  build:
+  deploy-staging:
     runs-on: ubuntu-latest
-    outputs:
-      web_artifact: web
-      api_artifact: api
-      function_artifact: function
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,6 +24,21 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Resolve app names
+        id: names
+        run: |
+          # Must match resourceToken in infra/main.bicep
+          TOKEN=$(echo "${{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
+          echo "web1_name=app-web1-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "function_name=app-oir-${TOKEN}" >> $GITHUB_OUTPUT
 
       - name: Build and publish Web
         run: |
@@ -46,54 +57,6 @@ jobs:
           dotnet publish src/OrderItemsReserver/OrderItemsReserver.csproj \
             -c Release \
             -o publish/function
-
-      - name: Upload Web artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: web
-          path: publish/web
-
-      - name: Upload API artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: api
-          path: publish/api
-
-      - name: Upload Function artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: function
-          path: publish/function
-
-  deploy-staging:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Azure login
-        uses: azure/login@v2
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      - name: Resolve app names
-        id: names
-        run: |
-          # Must match resourceToken in infra/main.bicep
-          TOKEN=$(echo "${{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
-          echo "web1_name=app-web1-${TOKEN}" >> $GITHUB_OUTPUT
-          echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
-          echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
-
-      - name: Download Web artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: web
-          path: publish/web
-
-      - name: Download API artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: api
-          path: publish/api
 
       - name: Deploy Web to staging slots
         run: |
@@ -120,3 +83,11 @@ jobs:
             --slot staging \
             --src-path api.zip \
             --type zip
+
+      - name: Deploy OrderItemsReserver
+        run: |
+          (cd publish/function && zip -r ../../function.zip .)
+          az functionapp deployment source config-zip \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.function_name }} \
+            --src function.zip
