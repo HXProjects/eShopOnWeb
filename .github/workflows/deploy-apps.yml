@@ -92,3 +92,40 @@ jobs:
             --resource-group ${{ inputs.resource_group }} \
             --name ${{ steps.names.outputs.function_name }} \
             --src function.zip
+
+      - name: Configure Web staging slots for OrderItemsReserver
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          FUNCTION_APP_NAME: ${{ steps.names.outputs.function_name }}
+          WEB1_APP_NAME: ${{ steps.names.outputs.web1_name }}
+          WEB2_APP_NAME: ${{ steps.names.outputs.web2_name }}
+        run: |
+          FUNCTION_HOST=$(az functionapp show \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$FUNCTION_APP_NAME" \
+            --query defaultHostName \
+            --output tsv)
+          FUNCTION_KEY=$(az functionapp function keys list \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$FUNCTION_APP_NAME" \
+            --function-name OrderRequest \
+            --query default \
+            --output tsv)
+
+          if [ -z "$FUNCTION_HOST" ] || [ -z "$FUNCTION_KEY" ]; then
+            echo "Unable to retrieve the deployed Function host or key."
+            exit 1
+          fi
+
+          echo "::add-mask::$FUNCTION_KEY"
+          FUNCTION_URL="https://${FUNCTION_HOST}/api/OrderRequest"
+          for WEB_APP_NAME in "$WEB1_APP_NAME" "$WEB2_APP_NAME"; do
+            az webapp config appsettings set \
+              --resource-group "$RESOURCE_GROUP" \
+              --name "$WEB_APP_NAME" \
+              --slot staging \
+              --settings \
+                "OrderItemsReserver__Url=$FUNCTION_URL" \
+                "OrderItemsReserver__FunctionKey=$FUNCTION_KEY" \
+              --output none
+          done
