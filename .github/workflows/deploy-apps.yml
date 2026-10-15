@@ -82,7 +82,8 @@ jobs:
             --name ${{ steps.names.outputs.api_name }} \
             --slot staging \
             --src-path api.zip \
-            --type zip
+            --type zip \
+            --async true
 
       - name: Deploy OrderItemsReserver
         run: |
