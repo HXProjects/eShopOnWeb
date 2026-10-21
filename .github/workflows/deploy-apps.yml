@@ -14,11 +14,8 @@ on:
         type: string
 
 jobs:
-  build:
+  deploy-staging:
     runs-on: ubuntu-latest
-    outputs:
-      web_artifact: web
-      api_artifact: api
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,34 +25,6 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build and publish Web
-        run: |
-          dotnet publish src/Web/Web.csproj \
-            -c Release \
-            -o publish/web
-
-      - name: Build and publish PublicApi
-        run: |
-          dotnet publish src/PublicApi/PublicApi.csproj \
-            -c Release \
-            -o publish/api
-
-      - name: Upload Web artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: web
-          path: publish/web
-
-      - name: Upload API artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: api
-          path: publish/api
-
-  deploy-staging:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
       - name: Azure login
         uses: azure/login@v2
         with:
@@ -69,18 +38,25 @@ jobs:
           echo "web1_name=app-web1-${TOKEN}" >> $GITHUB_OUTPUT
           echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
           echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "function_name=app-oir-${TOKEN}" >> $GITHUB_OUTPUT
 
-      - name: Download Web artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: web
-          path: publish/web
+      - name: Build and publish Web
+        run: |
+          dotnet publish src/Web/Web.csproj \
+            -c Release \
+            -o publish/web
 
-      - name: Download API artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: api
-          path: publish/api
+      - name: Build and publish PublicApi
+        run: |
+          dotnet publish src/PublicApi/PublicApi.csproj \
+            -c Release \
+            -o publish/api
+
+      - name: Build and publish OrderItemsReserver
+        run: |
+          dotnet publish src/OrderItemsReserver/OrderItemsReserver.csproj \
+            -c Release \
+            -o publish/function
 
       - name: Deploy Web to staging slots
         run: |
@@ -106,4 +82,50 @@ jobs:
             --name ${{ steps.names.outputs.api_name }} \
             --slot staging \
             --src-path api.zip \
-            --type zip
+            --type zip \
+            --async true
+
+      - name: Deploy OrderItemsReserver
+        run: |
+          (cd publish/function && zip -r ../../function.zip .)
+          az functionapp deployment source config-zip \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.function_name }} \
+            --src function.zip
+
+      - name: Configure Web staging slots for OrderItemsReserver
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          FUNCTION_APP_NAME: ${{ steps.names.outputs.function_name }}
+          WEB1_APP_NAME: ${{ steps.names.outputs.web1_name }}
+          WEB2_APP_NAME: ${{ steps.names.outputs.web2_name }}
+        run: |
+          FUNCTION_HOST=$(az functionapp show \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$FUNCTION_APP_NAME" \
+            --query defaultHostName \
+            --output tsv)
+          FUNCTION_KEY=$(az functionapp function keys list \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$FUNCTION_APP_NAME" \
+            --function-name OrderRequest \
+            --query default \
+            --output tsv)
+
+          if [ -z "$FUNCTION_HOST" ] || [ -z "$FUNCTION_KEY" ]; then
+            echo "Unable to retrieve the deployed Function host or key."
+            exit 1
+          fi
+
+          echo "::add-mask::$FUNCTION_KEY"
+          FUNCTION_URL="https://${FUNCTION_HOST}/api/OrderRequest"
+          for WEB_APP_NAME in "$WEB1_APP_NAME" "$WEB2_APP_NAME"; do
+            az webapp config appsettings set \
+              --resource-group "$RESOURCE_GROUP" \
+              --name "$WEB_APP_NAME" \
+              --slot staging \
+              --settings \
+                "OrderItemsReserver__Url=$FUNCTION_URL" \
+                "OrderItemsReserver__FunctionKey=$FUNCTION_KEY" \
+              --output none
+          done

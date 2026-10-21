@@ -40,6 +40,24 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
   }
 }
 
+resource orderStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: 'st${uniqueString(resourceGroup().id)}'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Standard_LRS'
+  }
+  kind: 'StorageV2'
+  properties: {
+    accessTier: 'Hot'
+    allowBlobPublicAccess: false
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+  }
+}
+var orderStorageKey = orderStorage.listKeys().keys[0].value
+var orderStorageConnectionString = 'DefaultEndpointsProtocol=https;AccountName=${orderStorage.name};AccountKey=${orderStorageKey};EndpointSuffix=${environment().suffixes.storage}'
+
 // App Service Plan — Region 1 (Web #1)
 module appServicePlan1 './core/host/appserviceplan.bicep' = {
   name: 'appserviceplan1'
@@ -49,6 +67,26 @@ module appServicePlan1 './core/host/appserviceplan.bicep' = {
     tags: tags
     sku: {
       name: 'S1'
+    }
+  }
+}
+
+module orderItemsReserver './core/host/appservice.bicep' = {
+  name: 'orderItemsReserver'
+  params: {
+    name: '${abbrs.webSitesAppService}oir-${resourceToken}'
+    location: location
+    tags: union(tags, { 'azd-service-name': 'orderItemsReserver' })
+    appServicePlanId: appServicePlan1.outputs.id
+    runtimeName: 'dotnet-isolated'
+    runtimeVersion: '10.0'
+    kind: 'functionapp'
+    appSettings: {
+      FUNCTIONS_EXTENSION_VERSION: '~4'
+      FUNCTIONS_WORKER_RUNTIME: 'dotnet-isolated'
+      AzureWebJobsStorage: orderStorageConnectionString
+      OrderStorageConnection: orderStorageConnectionString
+      WEBSITE_RUN_FROM_PACKAGE: '1'
     }
   }
 }
@@ -79,6 +117,7 @@ module web1 './core/host/appservice.bicep' = {
     runtimeVersion: '10.0'
     appSettings: {
       UseOnlyInMemoryDatabase: 'true'
+      OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
 }
@@ -149,6 +188,7 @@ module web2 './core/host/appservice.bicep' = {
     runtimeVersion: '10.0'
     appSettings: {
       UseOnlyInMemoryDatabase: 'true'
+      OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
 }

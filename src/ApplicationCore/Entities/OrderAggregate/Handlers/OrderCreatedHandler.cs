@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate.Handlers;
 
-public class OrderCreatedHandler(ILogger<OrderCreatedHandler> logger, IEmailSender emailSender) : INotificationHandler<OrderCreatedEvent>
+public class OrderCreatedHandler(ILogger<OrderCreatedHandler> logger, IEmailSender emailSender, IOrderRequestSender orderRequestSender ) : INotificationHandler<OrderCreatedEvent>
 {
     public async ValueTask Handle(OrderCreatedEvent domainEvent, CancellationToken cancellationToken)
     {
@@ -16,5 +16,7 @@ public class OrderCreatedHandler(ILogger<OrderCreatedHandler> logger, IEmailSend
         await emailSender.SendEmailAsync("to@test.com",
                                          "Order Created",
                                          $"Order with id {domainEvent.Order.Id} was created.");
+
+        await orderRequestSender.SendAsync(domainEvent.Order, cancellationToken);
     }
 }
