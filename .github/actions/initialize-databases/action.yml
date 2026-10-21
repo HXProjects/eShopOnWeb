@@ -32,6 +32,8 @@ runs:
           --name "eshop-${ENVIRONMENT_NAME,,}" \
           --query properties.outputs --output json)
 
+        outputs=$(jq 'with_entries(.key |= ascii_upcase)' <<< "$outputs")
+
         echo "server_name=$(jq -er '.SQL_SERVER_NAME.value' <<< "$outputs")" >> "$GITHUB_OUTPUT"
         echo "server_fqdn=$(jq -er '.SQL_SERVER_FQDN.value' <<< "$outputs")" >> "$GITHUB_OUTPUT"
         echo "catalog_database=$(jq -er '.SQL_CATALOG_DATABASE.value' <<< "$outputs")" >> "$GITHUB_OUTPUT"
