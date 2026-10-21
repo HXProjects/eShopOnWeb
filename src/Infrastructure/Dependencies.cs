@@ -38,7 +38,7 @@ public static class Dependencies
                 //options.UseSqlServer(catalogConnectionString).AddMetronomeDbTracking(provider); ;
 
                 // but this works
-                options.UseSqlServer(catalogConnectionString)
+                options.UseSqlServer(catalogConnectionString, sqlOptions => sqlOptions.EnableRetryOnFailure())
                     .AddInterceptors(provider.GetRequiredService<DbCallCountingInterceptor>());
             });
 
@@ -46,7 +46,7 @@ public static class Dependencies
             string identityConnectionString = configuration.GetConnectionString("IdentityConnection")!;
             services.AddDbContext<AppIdentityDbContext>((provider, options) =>
             {
-                options.UseSqlServer(identityConnectionString);
+                options.UseSqlServer(identityConnectionString, sqlOptions => sqlOptions.EnableRetryOnFailure());
                 // not sure why AddMetronomeDbTracking extension method doesn't work here
                 options.AddInterceptors(provider.GetRequiredService<DbCallCountingInterceptor>());
             });

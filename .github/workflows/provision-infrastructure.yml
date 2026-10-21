@@ -26,6 +26,9 @@ on:
 jobs:
   provision:
     runs-on: ubuntu-latest
+    concurrency:
+      group: sql-${{ inputs.resource_group }}-${{ inputs.environment_name }}
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
@@ -37,12 +40,51 @@ jobs:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Deploy Bicep template
+        id: provision
+        env:
+          SQL_ADMIN_PASSWORD: ${{ secrets.SQL_ADMIN_PASSWORD }}
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+          LOCATION: ${{ inputs.location }}
+          LOCATION2: ${{ inputs.location2 }}
         run: |
-          az deployment group create \
-            --resource-group ${{ inputs.resource_group }} \
+          set -euo pipefail
+          if [[ -z "$SQL_ADMIN_PASSWORD" ]]; then
+            echo "::error::The SQL_ADMIN_PASSWORD repository secret is required."
+            exit 1
+          fi
+
+          clientId=$(az account show --query user.name --output tsv)
+          adminName=$(az ad sp show --id "$clientId" --query displayName --output tsv)
+          adminObjectId=$(az ad sp show --id "$clientId" --query id --output tsv)
+
+          if [[ -z "$adminName" || -z "$adminObjectId" ]]; then
+            echo "::error::Could not resolve the deployment service principal for SQL Entra administration."
+            exit 1
+          fi
+
+          deploymentOutputs=$(az deployment group create \
+            --name "eshop-${ENVIRONMENT_NAME,,}" \
+            --resource-group "$RESOURCE_GROUP" \
             --template-file infra/main.bicep \
             --parameters \
-              environmentName=${{ inputs.environment_name }} \
-              location=${{ inputs.location }} \
-              location2=${{ inputs.location2 }} \
-            --output table
+              environmentName="$ENVIRONMENT_NAME" \
+              location="$LOCATION" \
+              location2="$LOCATION2" \
+              sqlAdminPassword="$SQL_ADMIN_PASSWORD" \
+              sqlEntraAdminName="$adminName" \
+              sqlEntraAdminObjectId="$adminObjectId" \
+            --query properties.outputs \
+            --output json)
+
+          sqlServerName=$(jq -er '.SQL_SERVER_NAME.value' <<< "$deploymentOutputs")
+          sqlServerFqdn=$(jq -er '.SQL_SERVER_FQDN.value' <<< "$deploymentOutputs")
+
+          echo "sql_server_name=$sqlServerName" >> "$GITHUB_OUTPUT"
+          echo "sql_server_fqdn=$sqlServerFqdn" >> "$GITHUB_OUTPUT"
+
+      - name: Initialize SQL databases
+        uses: ./.github/actions/initialize-databases
+        with:
+          resource-group: ${{ inputs.resource_group }}
+          environment-name: ${{ inputs.environment_name }}

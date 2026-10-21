@@ -15,6 +15,9 @@ on:
 jobs:
   swap:
     runs-on: ubuntu-latest
+    concurrency:
+      group: sql-${{ inputs.resource_group }}-${{ inputs.environment_name }}
+      cancel-in-progress: false
     steps:
       - name: Azure login
         uses: azure/login@v2
@@ -53,3 +56,24 @@ jobs:
             --name ${{ steps.names.outputs.api_name }} \
             --slot staging \
             --target-slot production
+
+      - name: Verify production SQL-backed catalog
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          WEB1_NAME: ${{ steps.names.outputs.web1_name }}
+          WEB2_NAME: ${{ steps.names.outputs.web2_name }}
+          API_NAME: ${{ steps.names.outputs.api_name }}
+        run: |
+          set -euo pipefail
+          for app in "$WEB1_NAME" "$WEB2_NAME" "$API_NAME"; do
+            host=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$app" \
+              --query defaultHostName --output tsv)
+            path="/"
+            if [[ "$app" == "$API_NAME" ]]; then path="/api/catalog-items"; fi
+            response=$(curl --fail --silent --show-error --retry 12 --retry-delay 10 \
+              --retry-all-errors --max-time 60 "https://${host}${path}")
+            if ! grep -Fq '.NET Bot Black Sweatshirt' <<< "$response"; then
+              echo "::error::The SQL-backed catalog was not returned by $app."
+              exit 1
+            fi
+          done

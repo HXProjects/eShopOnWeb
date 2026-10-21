@@ -11,12 +11,13 @@ public class CatalogContextSeed
 {
     public static async Task SeedAsync(CatalogContext catalogContext,
         ILogger logger,
-        int retry = 0)
+        int retry = 0,
+        bool migrateDatabase = true)
     {
         var retryForAvailability = retry;
         try
         {
-            if (catalogContext.Database.IsSqlServer())
+            if (migrateDatabase && catalogContext.Database.IsSqlServer())
             {
                 catalogContext.Database.Migrate();
             }
@@ -51,9 +52,8 @@ public class CatalogContextSeed
 
             retryForAvailability++;
             
-            logger.LogError(ex.Message);
-            await SeedAsync(catalogContext, logger, retryForAvailability);
-            throw;
+            logger.LogError(ex, "Catalog database initialization failed; retry {Retry}.", retryForAvailability);
+            await SeedAsync(catalogContext, logger, retryForAvailability, migrateDatabase);
         }
     }
 

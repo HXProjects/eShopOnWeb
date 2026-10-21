@@ -12,10 +12,65 @@ param location string = resourceGroup().location
 @minLength(1)
 @description('Secondary location for Web #2')
 param location2 string
+@secure()
+@description('Administrator password for Azure SQL')
+param sqlAdminPassword string
+
+@description('Display name of the Microsoft Entra principal that administers Azure SQL.')
+param sqlEntraAdminName string
+
+@description('Object ID of the Microsoft Entra principal that administers Azure SQL.')
+param sqlEntraAdminObjectId string
 
 var abbrs = loadJsonContent('./abbreviations.json')
 var resourceToken = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
+
+resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
+  name: 'sql-${uniqueString(resourceGroup().id, environmentName)}'
+  location: location
+  tags: tags
+  properties: {
+    administratorLogin: 'sqladmin'
+    administratorLoginPassword: sqlAdminPassword
+    version: '12.0'
+    minimalTlsVersion: '1.2'
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+resource sqlEntraAdministrator 'Microsoft.Sql/servers/administrators@2023-08-01' = {
+  parent: sqlServer
+  name: 'ActiveDirectory'
+  properties: {
+    administratorType: 'ActiveDirectory'
+    login: sqlEntraAdminName
+    sid: sqlEntraAdminObjectId
+    tenantId: tenant().tenantId
+  }
+}
+
+resource catalogDatabase 'Microsoft.Sql/servers/databases@2023-08-01' = {
+  parent: sqlServer
+  name: 'CatalogDb'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Basic'
+    tier: 'Basic'
+  }
+}
+
+resource identityDatabase 'Microsoft.Sql/servers/databases@2023-08-01' = {
+  parent: sqlServer
+  name: 'IdentityDb'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Basic'
+    tier: 'Basic'
+  }
+}
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: 'log-${resourceToken}'
@@ -109,6 +164,7 @@ module appServicePlan2 './core/host/appserviceplan.bicep' = {
 module web1 './core/host/appservice.bicep' = {
   name: 'web1'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}web1-${resourceToken}'
     location: location
     tags: union(tags, { 'azd-service-name': 'web' })
@@ -116,7 +172,11 @@ module web1 './core/host/appservice.bicep' = {
     runtimeName: 'dotnetcore'
     runtimeVersion: '10.0'
     appSettings: {
-      UseOnlyInMemoryDatabase: 'true'
+      UseOnlyInMemoryDatabase: 'false'
+      UseVault: 'false'
+      InitializeDatabaseOnStartup: 'false'
+      ConnectionStrings__CatalogConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+      ConnectionStrings__IdentityConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -128,6 +188,9 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   location: location
   tags: union(tags, { 'azd-service-name': 'web' })
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: appServicePlan1.outputs.id
     siteConfig: {
@@ -138,7 +201,23 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
       appSettings: [
         {
           name: 'UseOnlyInMemoryDatabase'
-          value: 'true'
+          value: 'false'
+        }
+        {
+          name: 'UseVault'
+          value: 'false'
+        }
+        {
+          name: 'InitializeDatabaseOnStartup'
+          value: 'false'
+        }
+        {
+          name: 'ConnectionStrings__CatalogConnection'
+          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+        }
+        {
+          name: 'ConnectionStrings__IdentityConnection'
+          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
         }
       ]
     }
@@ -155,6 +234,9 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   location: location2
   tags: union(tags, { 'azd-service-name': 'web2' })
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: appServicePlan2.outputs.id
     siteConfig: {
@@ -165,7 +247,23 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
       appSettings: [
         {
           name: 'UseOnlyInMemoryDatabase'
-          value: 'true'
+          value: 'false'
+        }
+        {
+          name: 'UseVault'
+          value: 'false'
+        }
+        {
+          name: 'InitializeDatabaseOnStartup'
+          value: 'false'
+        }
+        {
+          name: 'ConnectionStrings__CatalogConnection'
+          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+        }
+        {
+          name: 'ConnectionStrings__IdentityConnection'
+          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
         }
       ]
     }
@@ -180,6 +278,7 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
 module web2 './core/host/appservice.bicep' = {
   name: 'web2'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}web2-${resourceToken}'
     location: location2
     tags: union(tags, { 'azd-service-name': 'web2' })
@@ -187,7 +286,11 @@ module web2 './core/host/appservice.bicep' = {
     runtimeName: 'dotnetcore'
     runtimeVersion: '10.0'
     appSettings: {
-      UseOnlyInMemoryDatabase: 'true'
+      UseOnlyInMemoryDatabase: 'false'
+      UseVault: 'false'
+      InitializeDatabaseOnStartup: 'false'
+      ConnectionStrings__CatalogConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+      ConnectionStrings__IdentityConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -197,6 +300,7 @@ module web2 './core/host/appservice.bicep' = {
 module publicApi './core/host/appservice.bicep' = {
   name: 'publicapi'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}api-${resourceToken}'
     location: location2
     tags: union(tags, { 'azd-service-name': 'publicapi' })
@@ -206,7 +310,11 @@ module publicApi './core/host/appservice.bicep' = {
     runtimeVersion: '10.0'
     numberOfWorkers: 3
     appSettings: {
-      UseOnlyInMemoryDatabase: 'true'
+      UseOnlyInMemoryDatabase: 'false'
+      UseVault: 'false'
+      InitializeDatabaseOnStartup: 'false'
+      ConnectionStrings__CatalogConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+      ConnectionStrings__IdentityConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
     }
   }
 }
@@ -217,6 +325,9 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   location: location2
   tags: union(tags, { 'azd-service-name': 'publicapi' })
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: appServicePlan2.outputs.id
     siteConfig: {
@@ -227,7 +338,23 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
       appSettings: [
         {
           name: 'UseOnlyInMemoryDatabase'
-          value: 'true'
+          value: 'false'
+        }
+        {
+          name: 'UseVault'
+          value: 'false'
+        }
+        {
+          name: 'InitializeDatabaseOnStartup'
+          value: 'false'
+        }
+        {
+          name: 'ConnectionStrings__CatalogConnection'
+          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+        }
+        {
+          name: 'ConnectionStrings__IdentityConnection'
+          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
         }
         {
           name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
@@ -338,7 +465,34 @@ resource trafficManagerProfile 'Microsoft.Network/trafficmanagerprofiles@2022-04
   }
 }
 
+module sqlFirewall './core/database/sqlserver/firewall.bicep' = {
+  name: 'sql-firewall'
+  params: {
+    serverName: sqlServer.name
+    allowedIpAddresses: union(
+      split(web1.outputs.possibleOutboundIpAddresses, ','),
+      split(web2.outputs.possibleOutboundIpAddresses, ','),
+      split(publicApi.outputs.possibleOutboundIpAddresses, ','),
+      split(web1StagingSlot.properties.possibleOutboundIpAddresses, ','),
+      split(web2StagingSlot.properties.possibleOutboundIpAddresses, ','),
+      split(publicApiStagingSlot.properties.possibleOutboundIpAddresses, ',')
+    )
+  }
+}
+
 output WEB1_URL string = web1.outputs.uri
+output SQL_SERVER_FQDN string = sqlServer.properties.fullyQualifiedDomainName
+output SQL_SERVER_NAME string = sqlServer.name
+output SQL_CATALOG_DATABASE string = catalogDatabase.name
+output SQL_IDENTITY_DATABASE string = identityDatabase.name
+output SQL_APP_PRINCIPAL_IDS array = [
+  web1.outputs.identityPrincipalId
+  web2.outputs.identityPrincipalId
+  publicApi.outputs.identityPrincipalId
+  web1StagingSlot.identity.principalId
+  web2StagingSlot.identity.principalId
+  publicApiStagingSlot.identity.principalId
+]
 output WEB2_URL string = web2.outputs.uri
 output PUBLICAPI_URL string = publicApi.outputs.uri
 output TRAFFIC_MANAGER_URL string = 'https://${trafficManagerProfile.properties.dnsConfig.fqdn}'
