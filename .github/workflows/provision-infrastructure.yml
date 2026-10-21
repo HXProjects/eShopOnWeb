@@ -63,7 +63,8 @@ jobs:
             exit 1
           fi
 
-          deploymentOutputs=$(az deployment group create \
+          echo "Deploying Azure resources."
+          if az deployment group create \
             --name "eshop-${ENVIRONMENT_NAME,,}" \
             --resource-group "$RESOURCE_GROUP" \
             --template-file infra/main.bicep \
@@ -74,14 +75,51 @@ jobs:
               sqlAdminPassword="$SQL_ADMIN_PASSWORD" \
               sqlEntraAdminName="$adminName" \
               sqlEntraAdminObjectId="$adminObjectId" \
+            --output none; then
+            echo "Azure deployment command succeeded."
+          else
+            deploymentExitCode=$?
+            echo "::error::Azure deployment command failed with exit code $deploymentExitCode. Check deployment eshop-${ENVIRONMENT_NAME,,} in the Azure portal."
+            exit "$deploymentExitCode"
+          fi
+
+      - name: Read SQL deployment outputs
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+        run: |
+          set -euo pipefail
+          if deploymentOutputs=$(az deployment group show \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "eshop-${ENVIRONMENT_NAME,,}" \
             --query properties.outputs \
-            --output json)
+            --output json); then
+            echo "Retrieved deployment outputs."
+          else
+            echo "::error::Could not read the completed Azure deployment."
+            exit 1
+          fi
+
+          for outputName in SQL_SERVER_NAME SQL_SERVER_FQDN SQL_CATALOG_DATABASE SQL_IDENTITY_DATABASE; do
+            if ! jq -e --arg name "$outputName" \
+              '.[$name].value | type == "string" and length > 0' \
+              <<< "$deploymentOutputs" > /dev/null; then
+              echo "::error::Deployment output $outputName is missing or empty."
+              exit 1
+            fi
+          done
+
+          if ! jq -e '.SQL_APP_PRINCIPAL_IDS.value | type == "array" and length == 6' \
+            <<< "$deploymentOutputs" > /dev/null; then
+            echo "::error::SQL_APP_PRINCIPAL_IDS must contain all six app and slot identities."
+            exit 1
+          fi
 
           sqlServerName=$(jq -er '.SQL_SERVER_NAME.value' <<< "$deploymentOutputs")
           sqlServerFqdn=$(jq -er '.SQL_SERVER_FQDN.value' <<< "$deploymentOutputs")
-
           echo "sql_server_name=$sqlServerName" >> "$GITHUB_OUTPUT"
           echo "sql_server_fqdn=$sqlServerFqdn" >> "$GITHUB_OUTPUT"
+          echo "Required SQL deployment outputs are valid."
 
       - name: Initialize SQL databases
         uses: ./.github/actions/initialize-databases
