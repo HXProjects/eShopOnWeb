@@ -7,6 +7,9 @@ inputs:
   environment-name:
     description: Environment name used by the provisioning workflow.
     required: true
+  sql-app-password:
+    description: Password for the contained eshop_app SQL user.
+    required: true
 runs:
   using: composite
   steps:
@@ -38,7 +41,6 @@ runs:
         echo "server_fqdn=$(jq -er '.SQL_SERVER_FQDN.value' <<< "$outputs")" >> "$GITHUB_OUTPUT"
         echo "catalog_database=$(jq -er '.SQL_CATALOG_DATABASE.value' <<< "$outputs")" >> "$GITHUB_OUTPUT"
         echo "identity_database=$(jq -er '.SQL_IDENTITY_DATABASE.value' <<< "$outputs")" >> "$GITHUB_OUTPUT"
-        echo "principal_ids=$(jq -ec '.SQL_APP_PRINCIPAL_IDS.value | select(length == 6)' <<< "$outputs")" >> "$GITHUB_OUTPUT"
 
     - name: Allow runner access to SQL
       id: firewall
@@ -66,9 +68,13 @@ runs:
         SQL_SERVER_FQDN: ${{ steps.database.outputs.server_fqdn }}
         CATALOG_DATABASE: ${{ steps.database.outputs.catalog_database }}
         IDENTITY_DATABASE: ${{ steps.database.outputs.identity_database }}
-        SQL_APP_PRINCIPAL_IDS: ${{ steps.database.outputs.principal_ids }}
+        SQL_APP_PASSWORD: ${{ inputs.sql-app-password }}
       run: |
         set -euo pipefail
+        if [[ -z "$SQL_APP_PASSWORD" ]]; then
+          echo "::error::The SQL_APP_PASSWORD repository secret is required."
+          exit 1
+        fi
         token=$(az account get-access-token \
           --resource https://database.windows.net/ \
           --query accessToken --output tsv)

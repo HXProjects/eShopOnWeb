@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.Infrastructure.Data;
 using Microsoft.eShopWeb.Infrastructure.Identity;
@@ -13,7 +15,7 @@ public sealed class DataMigrationOrchestrator(
     RoleManager<IdentityRole> roleManager,
     ILogger<DataMigrationOrchestrator> logger)
 {
-    public async Task RunAsync(IEnumerable<Guid> principalIds)
+    public async Task RunAsync(IEnumerable<Guid> principalIds, string? appPassword = null)
     {
         logger.LogInformation("Applying catalog migrations.");
         await catalogContext.Database.MigrateAsync();
@@ -25,6 +27,12 @@ public sealed class DataMigrationOrchestrator(
         await AppIdentityDbContextSeed.SeedAsync(identityContext, userManager, roleManager,
             migrateDatabase: false, seedDemoUsers: false);
 
+        if (appPassword != null)
+        {
+            await ConfigureSqlUserAsync(catalogContext, appPassword);
+            await ConfigureSqlUserAsync(identityContext, appPassword);
+        }
+
         foreach (var principalId in principalIds.Distinct())
         {
             await GrantDataAccessAsync(catalogContext, principalId);
@@ -32,6 +40,35 @@ public sealed class DataMigrationOrchestrator(
         }
 
         logger.LogInformation("Database deployment completed successfully.");
+    }
+
+    private static async Task ConfigureSqlUserAsync(DbContext context, string password)
+    {
+        if (string.IsNullOrWhiteSpace(password) || password.Length < 16 || password.Length > 128)
+        {
+            throw new ArgumentException("The application password must contain between 16 and 128 characters.", nameof(password));
+        }
+
+        const string sql = """
+            IF EXISTS (
+                SELECT 1 FROM sys.database_principals
+                WHERE name = N'eshop_app' AND authentication_type_desc <> N'DATABASE'
+            )
+                THROW 50002, 'eshop_app exists but is not a contained SQL user.', 1;
+
+            DECLARE @statement nvarchar(max);
+            IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'eshop_app')
+                SET @statement = N'ALTER USER [eshop_app] WITH PASSWORD = ' + QUOTENAME(@password, '''');
+            ELSE
+                SET @statement = N'CREATE USER [eshop_app] WITH PASSWORD = ' + QUOTENAME(@password, '''');
+            EXEC sys.sp_executesql @statement;
+            ALTER ROLE db_datareader ADD MEMBER [eshop_app];
+            ALTER ROLE db_datawriter ADD MEMBER [eshop_app];
+            GRANT CONNECT TO [eshop_app];
+            """;
+
+        await context.Database.ExecuteSqlRawAsync(sql,
+            new SqlParameter("@password", SqlDbType.NVarChar, 128) { Value = password });
     }
 
     private static async Task GrantDataAccessAsync(DbContext context, Guid principalId)

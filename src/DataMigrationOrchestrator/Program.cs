@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -31,17 +30,34 @@ public static class Program
         var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseDeployment");
         try
         {
-            var principalIds = JsonSerializer.Deserialize<Guid[]>(
-                builder.Configuration["SQL_APP_PRINCIPAL_IDS"]
-                ?? throw new InvalidOperationException("SQL_APP_PRINCIPAL_IDS is required."))
-                ?? throw new InvalidOperationException("SQL_APP_PRINCIPAL_IDS must contain an array of object IDs.");
-            if (principalIds.Length == 0 || principalIds.Any(id => id == Guid.Empty))
+            var appPassword = builder.Configuration["SQL_APP_PASSWORD"];
+            if (string.IsNullOrWhiteSpace(appPassword) || appPassword.Length < 16 || appPassword.Length > 128)
             {
-                throw new InvalidOperationException("At least one nonempty application principal object ID is required.");
+                throw new InvalidOperationException("SQL_APP_PASSWORD must contain between 16 and 128 characters.");
             }
 
             using var scope = host.Services.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<DataMigrationOrchestrator>().RunAsync(principalIds);
+            await scope.ServiceProvider.GetRequiredService<DataMigrationOrchestrator>()
+                .RunAsync(Array.Empty<Guid>(), appPassword);
+            foreach (var name in new[] { "CatalogConnection", "IdentityConnection" })
+            {
+                var appConnectionString = new SqlConnectionStringBuilder(
+                    builder.Configuration.GetConnectionString(name))
+                {
+                    Authentication = SqlAuthenticationMethod.SqlPassword,
+                    IntegratedSecurity = false,
+                    UserID = "eshop_app",
+                    Password = appPassword
+                };
+                await using var appConnection = new SqlConnection(appConnectionString.ConnectionString);
+                await appConnection.OpenAsync();
+                await using var command = appConnection.CreateCommand();
+                command.CommandText = name == "CatalogConnection"
+                    ? "SELECT COUNT(*) FROM dbo.Catalog;"
+                    : "SELECT COUNT(*) FROM dbo.AspNetRoles;";
+                await command.ExecuteScalarAsync();
+            }
+            logger.LogInformation("Application SQL authentication verified for both databases.");
             return 0;
         }
         catch (Exception exception)

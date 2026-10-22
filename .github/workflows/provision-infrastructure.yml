@@ -43,6 +43,7 @@ jobs:
         id: provision
         env:
           SQL_ADMIN_PASSWORD: ${{ secrets.SQL_ADMIN_PASSWORD }}
+          SQL_APP_PASSWORD: ${{ secrets.SQL_APP_PASSWORD }}
           RESOURCE_GROUP: ${{ inputs.resource_group }}
           ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           LOCATION: ${{ inputs.location }}
@@ -51,6 +52,10 @@ jobs:
           set -euo pipefail
           if [[ -z "$SQL_ADMIN_PASSWORD" ]]; then
             echo "::error::The SQL_ADMIN_PASSWORD repository secret is required."
+            exit 1
+          fi
+          if [[ -z "$SQL_APP_PASSWORD" ]]; then
+            echo "::error::The SQL_APP_PASSWORD repository secret is required."
             exit 1
           fi
 
@@ -73,6 +78,7 @@ jobs:
               location="$LOCATION" \
               location2="$LOCATION2" \
               sqlAdminPassword="$SQL_ADMIN_PASSWORD" \
+              sqlAppPassword="$SQL_APP_PASSWORD" \
               sqlEntraAdminName="$adminName" \
               sqlEntraAdminObjectId="$adminObjectId" \
             --output none; then
@@ -111,12 +117,6 @@ jobs:
             fi
           done
 
-          if ! jq -e '.SQL_APP_PRINCIPAL_IDS.value | type == "array" and length == 6' \
-            <<< "$deploymentOutputs" > /dev/null; then
-            echo "::error::SQL_APP_PRINCIPAL_IDS must contain all six app and slot identities."
-            exit 1
-          fi
-
           sqlServerName=$(jq -er '.SQL_SERVER_NAME.value' <<< "$deploymentOutputs")
           sqlServerFqdn=$(jq -er '.SQL_SERVER_FQDN.value' <<< "$deploymentOutputs")
           echo "sql_server_name=$sqlServerName" >> "$GITHUB_OUTPUT"
@@ -128,3 +128,4 @@ jobs:
         with:
           resource-group: ${{ inputs.resource_group }}
           environment-name: ${{ inputs.environment_name }}
+          sql-app-password: ${{ secrets.SQL_APP_PASSWORD }}

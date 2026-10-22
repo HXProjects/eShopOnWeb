@@ -66,6 +66,7 @@ jobs:
         with:
           resource-group: ${{ inputs.resource_group }}
           environment-name: ${{ inputs.environment_name }}
+          sql-app-password: ${{ secrets.SQL_APP_PASSWORD }}
 
       - name: Deploy Web to staging slots
         run: |

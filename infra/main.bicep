@@ -16,6 +16,12 @@ param location2 string
 @description('Administrator password for Azure SQL')
 param sqlAdminPassword string
 
+@secure()
+@minLength(16)
+@maxLength(128)
+@description('Password for the eshop_app database user used by the running applications.')
+param sqlAppPassword string
+
 @description('Display name of the Microsoft Entra principal that administers Azure SQL.')
 param sqlEntraAdminName string
 
@@ -25,6 +31,9 @@ param sqlEntraAdminObjectId string
 var abbrs = loadJsonContent('./abbreviations.json')
 var resourceToken = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
+var quotedSqlAppPassword = replace(sqlAppPassword, '"', '""')
+var catalogConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
+var identityConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
 
 resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
   name: 'sql-${uniqueString(resourceGroup().id, environmentName)}'
@@ -175,8 +184,8 @@ module web1 './core/host/appservice.bicep' = {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
-      ConnectionStrings__CatalogConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
-      ConnectionStrings__IdentityConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+      ConnectionStrings__CatalogConnection: catalogConnectionString
+      ConnectionStrings__IdentityConnection: identityConnectionString
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -213,11 +222,11 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         }
         {
           name: 'ConnectionStrings__CatalogConnection'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+          value: catalogConnectionString
         }
         {
           name: 'ConnectionStrings__IdentityConnection'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+          value: identityConnectionString
         }
       ]
     }
@@ -259,11 +268,11 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         }
         {
           name: 'ConnectionStrings__CatalogConnection'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+          value: catalogConnectionString
         }
         {
           name: 'ConnectionStrings__IdentityConnection'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+          value: identityConnectionString
         }
       ]
     }
@@ -289,8 +298,8 @@ module web2 './core/host/appservice.bicep' = {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
-      ConnectionStrings__CatalogConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
-      ConnectionStrings__IdentityConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+      ConnectionStrings__CatalogConnection: catalogConnectionString
+      ConnectionStrings__IdentityConnection: identityConnectionString
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -313,8 +322,8 @@ module publicApi './core/host/appservice.bicep' = {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
-      ConnectionStrings__CatalogConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
-      ConnectionStrings__IdentityConnection: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+      ConnectionStrings__CatalogConnection: catalogConnectionString
+      ConnectionStrings__IdentityConnection: identityConnectionString
     }
   }
 }
@@ -350,11 +359,11 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         }
         {
           name: 'ConnectionStrings__CatalogConnection'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+          value: catalogConnectionString
         }
         {
           name: 'ConnectionStrings__IdentityConnection'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;'
+          value: identityConnectionString
         }
         {
           name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
