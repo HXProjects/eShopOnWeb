@@ -71,9 +71,13 @@ public class DataMigrationOrchestratorTests
                 Assert.Empty(await identity.Database.GetPendingMigrationsAsync());
                 Assert.Equal(12, await catalog.CatalogItems.CountAsync());
                 Assert.Equal(2, await identity.Roles.CountAsync());
-                Assert.Empty(await identity.Users.ToListAsync());
+                Assert.Equal(3, await identity.Users.CountAsync());
 
                 var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var defaultUser = await userManager.FindByNameAsync("demouser@microsoft.com");
+                Assert.NotNull(defaultUser);
+                Assert.True(await userManager.CheckPasswordAsync(defaultUser,
+                    Microsoft.eShopWeb.ApplicationCore.Constants.AuthorizationConstants.DEFAULT_PASSWORD));
                 var user = new ApplicationUser { UserName = "sql-test@example.test", Email = "sql-test@example.test" };
                 Assert.True((await userManager.CreateAsync(user, "SqlTest-Password123!")).Succeeded);
                 Assert.True(await userManager.CheckPasswordAsync(user, "SqlTest-Password123!"));

@@ -25,7 +25,7 @@ public sealed class DataMigrationOrchestrator(
         logger.LogInformation("Seeding catalog data and identity roles.");
         await CatalogContextSeed.SeedAsync(catalogContext, logger, migrateDatabase: false);
         await AppIdentityDbContextSeed.SeedAsync(identityContext, userManager, roleManager,
-            migrateDatabase: false, seedDemoUsers: false);
+            migrateDatabase: false, seedDemoUsers: true);
 
         if (appPassword != null)
         {
