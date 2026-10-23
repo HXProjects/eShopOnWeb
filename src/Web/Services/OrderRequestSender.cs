@@ -24,6 +24,15 @@ public sealed class OrderRequestSender(
         var payload = new
         {
             orderId = order.Id,
+            shippingAddress = new
+            {
+                street = order.ShipToAddress.Street,
+                city = order.ShipToAddress.City,
+                state = order.ShipToAddress.State,
+                country = order.ShipToAddress.Country,
+                zipCode = order.ShipToAddress.ZipCode
+            },
+            finalPrice = order.Total(),
             items = order.OrderItems.Select(item => new
             {
                 itemId = item.ItemOrdered.CatalogItemId,

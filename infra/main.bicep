@@ -104,6 +104,67 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
   }
 }
 
+resource deliveryCosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
+  name: 'cosmos-${uniqueString(resourceGroup().id, environmentName)}'
+  location: location
+  tags: tags
+  kind: 'GlobalDocumentDB'
+  properties: {
+    databaseAccountOfferType: 'Standard'
+    capabilities: [
+      {
+        name: 'EnableServerless'
+      }
+    ]
+    locations: [
+      {
+        locationName: location
+        failoverPriority: 0
+      }
+    ]
+    consistencyPolicy: {
+      defaultConsistencyLevel: 'Session'
+    }
+    disableLocalAuth: true
+  }
+}
+
+resource deliveryDatabase 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-05-15' = {
+  parent: deliveryCosmosAccount
+  name: 'delivery'
+  properties: {
+    resource: {
+      id: 'delivery'
+    }
+  }
+}
+
+resource deliveryOrdersContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = {
+  parent: deliveryDatabase
+  name: 'orders'
+  properties: {
+    resource: {
+      id: 'orders'
+      partitionKey: {
+        paths: [
+          '/id'
+        ]
+        kind: 'Hash'
+      }
+    }
+  }
+}
+
+resource deliveryOrdersRoleAssignment 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-05-15' = {
+  parent: deliveryCosmosAccount
+  name: guid(deliveryCosmosAccount.id, orderItemsReserver.name, 'delivery-orders-contributor')
+  properties: {
+    principalId: orderItemsReserver.outputs.identityPrincipalId
+    roleDefinitionId: '${deliveryCosmosAccount.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002'
+    scope: '${deliveryCosmosAccount.id}/dbs/${deliveryDatabase.name}/colls/${deliveryOrdersContainer.name}'
+  }
+}
+
 resource orderStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: 'st${uniqueString(resourceGroup().id)}'
   location: location
@@ -138,6 +199,7 @@ module appServicePlan1 './core/host/appserviceplan.bicep' = {
 module orderItemsReserver './core/host/appservice.bicep' = {
   name: 'orderItemsReserver'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}oir-${resourceToken}'
     location: location
     tags: union(tags, { 'azd-service-name': 'orderItemsReserver' })
@@ -149,7 +211,9 @@ module orderItemsReserver './core/host/appservice.bicep' = {
       FUNCTIONS_EXTENSION_VERSION: '~4'
       FUNCTIONS_WORKER_RUNTIME: 'dotnet-isolated'
       AzureWebJobsStorage: orderStorageConnectionString
-      OrderStorageConnection: orderStorageConnectionString
+      Cosmos__Endpoint: deliveryCosmosAccount.properties.documentEndpoint
+      Cosmos__DatabaseName: deliveryDatabase.name
+      Cosmos__ContainerName: deliveryOrdersContainer.name
       WEBSITE_RUN_FROM_PACKAGE: '1'
     }
   }

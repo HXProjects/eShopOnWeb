@@ -16,7 +16,9 @@
     <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter"/>
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.Http.AspNetCore" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Sdk"/>
-    <PackageReference Include="Azure.Storage.Blobs" />
+    <PackageReference Include="Microsoft.Azure.Cosmos" />
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="Azure.Identity" />
   </ItemGroup>
 
 </Project>
