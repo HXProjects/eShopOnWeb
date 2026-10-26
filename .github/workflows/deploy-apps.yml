@@ -16,6 +16,9 @@ on:
 jobs:
   deploy-staging:
     runs-on: ubuntu-latest
+    concurrency:
+      group: sql-${{ inputs.resource_group }}-${{ inputs.environment_name }}
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -57,6 +60,13 @@ jobs:
           dotnet publish src/OrderItemsReserver/OrderItemsReserver.csproj \
             -c Release \
             -o publish/function
+
+      - name: Initialize SQL databases
+        uses: ./.github/actions/initialize-databases
+        with:
+          resource-group: ${{ inputs.resource_group }}
+          environment-name: ${{ inputs.environment_name }}
+          sql-app-password: ${{ secrets.SQL_APP_PASSWORD }}
 
       - name: Deploy Web to staging slots
         run: |
@@ -128,4 +138,25 @@ jobs:
                 "OrderItemsReserver__Url=$FUNCTION_URL" \
                 "OrderItemsReserver__FunctionKey=$FUNCTION_KEY" \
               --output none
+          done
+
+      - name: Verify staging SQL-backed catalog
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          WEB1_NAME: ${{ steps.names.outputs.web1_name }}
+          WEB2_NAME: ${{ steps.names.outputs.web2_name }}
+          API_NAME: ${{ steps.names.outputs.api_name }}
+        run: |
+          set -euo pipefail
+          for app in "$WEB1_NAME" "$WEB2_NAME" "$API_NAME"; do
+            host=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$app" --slot staging \
+              --query defaultHostName --output tsv)
+            path="/"
+            if [[ "$app" == "$API_NAME" ]]; then path="/api/catalog-items"; fi
+            response=$(curl --fail --silent --show-error --retry 12 --retry-delay 10 \
+              --retry-all-errors --max-time 60 "https://${host}${path}")
+            if ! grep -Fq '.NET Bot Black Sweatshirt' <<< "$response"; then
+              echo "::error::The SQL-backed catalog was not returned by $app staging."
+              exit 1
+            fi
           done

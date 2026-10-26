@@ -1,5 +1,6 @@
+using Azure.Identity;
 using Azure.Monitor.OpenTelemetry.Exporter;
-using Azure.Storage.Blobs;
+using Microsoft.Azure.Cosmos;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
 using Microsoft.Azure.Functions.Worker.OpenTelemetry;
@@ -23,10 +24,23 @@ if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("APPLICATIONINSIGHT
 
 builder.Services.AddSingleton(_ =>
 {
-    var connectionString = builder.Configuration["OrderStorageConnection"]
-        ?? throw new InvalidOperationException(
-            "OrderStorageConnection configuration is missing.");
+    var endpoint = builder.Configuration["Cosmos:Endpoint"];
 
-    return new BlobServiceClient(connectionString);
+    if (string.IsNullOrWhiteSpace(endpoint))
+    {
+        throw new InvalidOperationException(
+            "Cosmos:Endpoint configuration is missing.");
+    }
+
+    return new CosmosClient(
+        endpoint,
+        new DefaultAzureCredential(),
+        new CosmosClientOptions
+        {
+            UseSystemTextJsonSerializerWithOptions =
+                new System.Text.Json.JsonSerializerOptions(
+                    System.Text.Json.JsonSerializerDefaults.Web)
+        });
 });
+
 builder.Build().Run();

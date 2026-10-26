@@ -13,6 +13,12 @@ public static class WebApplicationExtensions
 {
     public static async Task SeedDatabaseAsync(this WebApplication app)
     {
+        if (!app.Configuration.GetValue("InitializeDatabaseOnStartup", true))
+        {
+            app.Logger.LogInformation("Database initialization is managed by the deployment workflow.");
+            return;
+        }
+
         app.Logger.LogInformation("Seeding Database...");
 
         using var scope = app.Services.CreateScope();
@@ -30,6 +36,7 @@ public static class WebApplicationExtensions
         catch (Exception ex)
         {
             app.Logger.LogError(ex, "An error occurred seeding the DB.");
+            throw;
         }
     }
 

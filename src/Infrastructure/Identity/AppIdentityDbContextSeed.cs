@@ -1,4 +1,6 @@
-﻿using System.Threading.Tasks;
+﻿using System;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.ApplicationCore.Constants;
@@ -7,35 +9,63 @@ namespace Microsoft.eShopWeb.Infrastructure.Identity;
 
 public class AppIdentityDbContextSeed
 {
-    public static async Task SeedAsync(AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager, RoleManager<IdentityRole> roleManager)
+    public static async Task SeedAsync(AppIdentityDbContext identityDbContext,
+        UserManager<ApplicationUser> userManager, RoleManager<IdentityRole> roleManager,
+        bool migrateDatabase = true, bool seedDemoUsers = true)
     {
-
-        if (identityDbContext.Database.IsSqlServer())
+        if (migrateDatabase && identityDbContext.Database.IsSqlServer())
         {
             identityDbContext.Database.Migrate();
         }
 
-        await roleManager.CreateAsync(new IdentityRole(BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS));
-        await roleManager.CreateAsync(new IdentityRole(BlazorShared.Authorization.Constants.Roles.PRODUCT_MANAGERS));
-
-        var defaultUser = new ApplicationUser { UserName = "demouser@microsoft.com", Email = "demouser@microsoft.com" };
-        await userManager.CreateAsync(defaultUser, AuthorizationConstants.DEFAULT_PASSWORD);
-
-        var productManager = new ApplicationUser { UserName = "productmgr@microsoft.com", Email = "productmgr@microsoft.com" };
-        await userManager.CreateAsync(productManager, AuthorizationConstants.DEFAULT_PASSWORD);
-        productManager = await userManager.FindByNameAsync(productManager.UserName);
-        if (productManager != null)
+        var administratorRole = BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS;
+        var productManagerRole = BlazorShared.Authorization.Constants.Roles.PRODUCT_MANAGERS;
+        foreach (var role in new[] { administratorRole, productManagerRole })
         {
-            await userManager.AddToRoleAsync(productManager, BlazorShared.Authorization.Constants.Roles.PRODUCT_MANAGERS);
+            if (!await roleManager.RoleExistsAsync(role))
+            {
+                EnsureSucceeded(await roleManager.CreateAsync(new IdentityRole(role)));
+            }
         }
 
-        string adminUserName = "admin@microsoft.com";
-        var adminUser = new ApplicationUser { UserName = adminUserName, Email = adminUserName };
-        await userManager.CreateAsync(adminUser, AuthorizationConstants.DEFAULT_PASSWORD);
-        adminUser = await userManager.FindByNameAsync(adminUserName);
-        if (adminUser != null)
+        if (!seedDemoUsers)
         {
-            await userManager.AddToRoleAsync(adminUser, BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS);
+            return;
+        }
+
+        await EnsureUserAsync(userManager, "demouser@microsoft.com");
+        var productManager = await EnsureUserAsync(userManager, "productmgr@microsoft.com");
+        if (!await userManager.IsInRoleAsync(productManager, productManagerRole))
+        {
+            EnsureSucceeded(await userManager.AddToRoleAsync(productManager, productManagerRole));
+        }
+
+        var adminUser = await EnsureUserAsync(userManager, "admin@microsoft.com");
+        if (!await userManager.IsInRoleAsync(adminUser, administratorRole))
+        {
+            EnsureSucceeded(await userManager.AddToRoleAsync(adminUser, administratorRole));
+        }
+    }
+
+    private static async Task<ApplicationUser> EnsureUserAsync(UserManager<ApplicationUser> userManager, string email)
+    {
+        var existing = await userManager.FindByNameAsync(email);
+        if (existing != null)
+        {
+            return existing;
+        }
+
+        var user = new ApplicationUser { UserName = email, Email = email };
+        EnsureSucceeded(await userManager.CreateAsync(user, AuthorizationConstants.DEFAULT_PASSWORD));
+        return user;
+    }
+
+    private static void EnsureSucceeded(IdentityResult result)
+    {
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Identity initialization failed: {string.Join("; ", result.Errors.Select(error => error.Description))}");
         }
     }
 }

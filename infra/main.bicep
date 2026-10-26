@@ -12,10 +12,74 @@ param location string = resourceGroup().location
 @minLength(1)
 @description('Secondary location for Web #2')
 param location2 string
+@secure()
+@description('Administrator password for Azure SQL')
+param sqlAdminPassword string
+
+@secure()
+@minLength(16)
+@maxLength(128)
+@description('Password for the eshop_app database user used by the running applications.')
+param sqlAppPassword string
+
+@description('Display name of the Microsoft Entra principal that administers Azure SQL.')
+param sqlEntraAdminName string
+
+@description('Object ID of the Microsoft Entra principal that administers Azure SQL.')
+param sqlEntraAdminObjectId string
 
 var abbrs = loadJsonContent('./abbreviations.json')
 var resourceToken = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
+var quotedSqlAppPassword = replace(sqlAppPassword, '"', '""')
+var catalogConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
+var identityConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
+
+resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
+  name: 'sql-${uniqueString(resourceGroup().id, environmentName)}'
+  location: location
+  tags: tags
+  properties: {
+    administratorLogin: 'sqladmin'
+    administratorLoginPassword: sqlAdminPassword
+    version: '12.0'
+    minimalTlsVersion: '1.2'
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+resource sqlEntraAdministrator 'Microsoft.Sql/servers/administrators@2023-08-01' = {
+  parent: sqlServer
+  name: 'ActiveDirectory'
+  properties: {
+    administratorType: 'ActiveDirectory'
+    login: sqlEntraAdminName
+    sid: sqlEntraAdminObjectId
+    tenantId: tenant().tenantId
+  }
+}
+
+resource catalogDatabase 'Microsoft.Sql/servers/databases@2023-08-01' = {
+  parent: sqlServer
+  name: 'CatalogDb'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Basic'
+    tier: 'Basic'
+  }
+}
+
+resource identityDatabase 'Microsoft.Sql/servers/databases@2023-08-01' = {
+  parent: sqlServer
+  name: 'IdentityDb'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Basic'
+    tier: 'Basic'
+  }
+}
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: 'log-${resourceToken}'
@@ -37,6 +101,67 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
   properties: {
     Application_Type: 'web'
     WorkspaceResourceId: logAnalyticsWorkspace.id
+  }
+}
+
+resource deliveryCosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
+  name: 'cosmos-${uniqueString(resourceGroup().id, environmentName)}'
+  location: location
+  tags: tags
+  kind: 'GlobalDocumentDB'
+  properties: {
+    databaseAccountOfferType: 'Standard'
+    capabilities: [
+      {
+        name: 'EnableServerless'
+      }
+    ]
+    locations: [
+      {
+        locationName: location
+        failoverPriority: 0
+      }
+    ]
+    consistencyPolicy: {
+      defaultConsistencyLevel: 'Session'
+    }
+    disableLocalAuth: true
+  }
+}
+
+resource deliveryDatabase 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-05-15' = {
+  parent: deliveryCosmosAccount
+  name: 'delivery'
+  properties: {
+    resource: {
+      id: 'delivery'
+    }
+  }
+}
+
+resource deliveryOrdersContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = {
+  parent: deliveryDatabase
+  name: 'orders'
+  properties: {
+    resource: {
+      id: 'orders'
+      partitionKey: {
+        paths: [
+          '/id'
+        ]
+        kind: 'Hash'
+      }
+    }
+  }
+}
+
+resource deliveryOrdersRoleAssignment 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-05-15' = {
+  parent: deliveryCosmosAccount
+  name: guid(deliveryCosmosAccount.id, orderItemsReserver.name, 'delivery-orders-contributor')
+  properties: {
+    principalId: orderItemsReserver.outputs.identityPrincipalId
+    roleDefinitionId: '${deliveryCosmosAccount.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002'
+    scope: '${deliveryCosmosAccount.id}/dbs/${deliveryDatabase.name}/colls/${deliveryOrdersContainer.name}'
   }
 }
 
@@ -74,6 +199,7 @@ module appServicePlan1 './core/host/appserviceplan.bicep' = {
 module orderItemsReserver './core/host/appservice.bicep' = {
   name: 'orderItemsReserver'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}oir-${resourceToken}'
     location: location
     tags: union(tags, { 'azd-service-name': 'orderItemsReserver' })
@@ -85,7 +211,9 @@ module orderItemsReserver './core/host/appservice.bicep' = {
       FUNCTIONS_EXTENSION_VERSION: '~4'
       FUNCTIONS_WORKER_RUNTIME: 'dotnet-isolated'
       AzureWebJobsStorage: orderStorageConnectionString
-      OrderStorageConnection: orderStorageConnectionString
+      Cosmos__Endpoint: deliveryCosmosAccount.properties.documentEndpoint
+      Cosmos__DatabaseName: deliveryDatabase.name
+      Cosmos__ContainerName: deliveryOrdersContainer.name
       WEBSITE_RUN_FROM_PACKAGE: '1'
     }
   }
@@ -109,6 +237,7 @@ module appServicePlan2 './core/host/appserviceplan.bicep' = {
 module web1 './core/host/appservice.bicep' = {
   name: 'web1'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}web1-${resourceToken}'
     location: location
     tags: union(tags, { 'azd-service-name': 'web' })
@@ -116,7 +245,11 @@ module web1 './core/host/appservice.bicep' = {
     runtimeName: 'dotnetcore'
     runtimeVersion: '10.0'
     appSettings: {
-      UseOnlyInMemoryDatabase: 'true'
+      UseOnlyInMemoryDatabase: 'false'
+      UseVault: 'false'
+      InitializeDatabaseOnStartup: 'false'
+      ConnectionStrings__CatalogConnection: catalogConnectionString
+      ConnectionStrings__IdentityConnection: identityConnectionString
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -128,6 +261,9 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   location: location
   tags: union(tags, { 'azd-service-name': 'web' })
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: appServicePlan1.outputs.id
     siteConfig: {
@@ -138,7 +274,23 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
       appSettings: [
         {
           name: 'UseOnlyInMemoryDatabase'
-          value: 'true'
+          value: 'false'
+        }
+        {
+          name: 'UseVault'
+          value: 'false'
+        }
+        {
+          name: 'InitializeDatabaseOnStartup'
+          value: 'false'
+        }
+        {
+          name: 'ConnectionStrings__CatalogConnection'
+          value: catalogConnectionString
+        }
+        {
+          name: 'ConnectionStrings__IdentityConnection'
+          value: identityConnectionString
         }
       ]
     }
@@ -155,6 +307,9 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   location: location2
   tags: union(tags, { 'azd-service-name': 'web2' })
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: appServicePlan2.outputs.id
     siteConfig: {
@@ -165,7 +320,23 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
       appSettings: [
         {
           name: 'UseOnlyInMemoryDatabase'
-          value: 'true'
+          value: 'false'
+        }
+        {
+          name: 'UseVault'
+          value: 'false'
+        }
+        {
+          name: 'InitializeDatabaseOnStartup'
+          value: 'false'
+        }
+        {
+          name: 'ConnectionStrings__CatalogConnection'
+          value: catalogConnectionString
+        }
+        {
+          name: 'ConnectionStrings__IdentityConnection'
+          value: identityConnectionString
         }
       ]
     }
@@ -180,6 +351,7 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
 module web2 './core/host/appservice.bicep' = {
   name: 'web2'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}web2-${resourceToken}'
     location: location2
     tags: union(tags, { 'azd-service-name': 'web2' })
@@ -187,7 +359,11 @@ module web2 './core/host/appservice.bicep' = {
     runtimeName: 'dotnetcore'
     runtimeVersion: '10.0'
     appSettings: {
-      UseOnlyInMemoryDatabase: 'true'
+      UseOnlyInMemoryDatabase: 'false'
+      UseVault: 'false'
+      InitializeDatabaseOnStartup: 'false'
+      ConnectionStrings__CatalogConnection: catalogConnectionString
+      ConnectionStrings__IdentityConnection: identityConnectionString
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -197,6 +373,7 @@ module web2 './core/host/appservice.bicep' = {
 module publicApi './core/host/appservice.bicep' = {
   name: 'publicapi'
   params: {
+    managedIdentity: true
     name: '${abbrs.webSitesAppService}api-${resourceToken}'
     location: location2
     tags: union(tags, { 'azd-service-name': 'publicapi' })
@@ -206,7 +383,11 @@ module publicApi './core/host/appservice.bicep' = {
     runtimeVersion: '10.0'
     numberOfWorkers: 3
     appSettings: {
-      UseOnlyInMemoryDatabase: 'true'
+      UseOnlyInMemoryDatabase: 'false'
+      UseVault: 'false'
+      InitializeDatabaseOnStartup: 'false'
+      ConnectionStrings__CatalogConnection: catalogConnectionString
+      ConnectionStrings__IdentityConnection: identityConnectionString
     }
   }
 }
@@ -217,6 +398,9 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   location: location2
   tags: union(tags, { 'azd-service-name': 'publicapi' })
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: appServicePlan2.outputs.id
     siteConfig: {
@@ -227,7 +411,23 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
       appSettings: [
         {
           name: 'UseOnlyInMemoryDatabase'
-          value: 'true'
+          value: 'false'
+        }
+        {
+          name: 'UseVault'
+          value: 'false'
+        }
+        {
+          name: 'InitializeDatabaseOnStartup'
+          value: 'false'
+        }
+        {
+          name: 'ConnectionStrings__CatalogConnection'
+          value: catalogConnectionString
+        }
+        {
+          name: 'ConnectionStrings__IdentityConnection'
+          value: identityConnectionString
         }
         {
           name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
@@ -338,7 +538,34 @@ resource trafficManagerProfile 'Microsoft.Network/trafficmanagerprofiles@2022-04
   }
 }
 
+module sqlFirewall './core/database/sqlserver/firewall.bicep' = {
+  name: 'sql-firewall'
+  params: {
+    serverName: sqlServer.name
+    allowedIpAddresses: union(
+      split(web1.outputs.possibleOutboundIpAddresses, ','),
+      split(web2.outputs.possibleOutboundIpAddresses, ','),
+      split(publicApi.outputs.possibleOutboundIpAddresses, ','),
+      split(web1StagingSlot.properties.possibleOutboundIpAddresses, ','),
+      split(web2StagingSlot.properties.possibleOutboundIpAddresses, ','),
+      split(publicApiStagingSlot.properties.possibleOutboundIpAddresses, ',')
+    )
+  }
+}
+
 output WEB1_URL string = web1.outputs.uri
+output SQL_SERVER_FQDN string = sqlServer.properties.fullyQualifiedDomainName
+output SQL_SERVER_NAME string = sqlServer.name
+output SQL_CATALOG_DATABASE string = catalogDatabase.name
+output SQL_IDENTITY_DATABASE string = identityDatabase.name
+output SQL_APP_PRINCIPAL_IDS array = [
+  web1.outputs.identityPrincipalId
+  web2.outputs.identityPrincipalId
+  publicApi.outputs.identityPrincipalId
+  web1StagingSlot.identity.principalId
+  web2StagingSlot.identity.principalId
+  publicApiStagingSlot.identity.principalId
+]
 output WEB2_URL string = web2.outputs.uri
 output PUBLICAPI_URL string = publicApi.outputs.uri
 output TRAFFIC_MANAGER_URL string = 'https://${trafficManagerProfile.properties.dnsConfig.fqdn}'
