@@ -80,6 +80,16 @@ template:
 tenant id: https://portal.azure.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Overview
 subscriptions: https://portal.azure.com/#servicemenu/Microsoft_Azure_Resources/ResourceManager/subscriptions
 
+### Configure the Azure SQL administrator password
+
+Before running the **1 Provision Infrastructure** workflow, create a GitHub Actions repository secret:
+
+1. Open the repository's **Settings > Secrets and variables > Actions**.
+2. Select **New repository secret**.
+3. Set the name to `SQL_ADMIN_PASSWORD`.
+
+Also create a separate repository secret named `SQL_APP_PASSWORD` for the application database user `eshop_app`. 
+
 ## Running the sample using Azd template
 
 The store's home page should look like this:
@@ -123,7 +133,7 @@ azd up
 According to the prompt, enter an `env name`, and select `subscription` and `location`, these are the necessary parameters when you create resources. Wait a moment for the resource deployment to complete, click the web endpoint and you will see the home page.
 
 **Notes:**
-1. Considering security, we store its related data (id, password) in the **Azure Key Vault** when we create the database, and obtain it from the Key Vault when we use it. This is different from directly deploying applications locally.
+1. The upstream template may use Azure Key Vault. The Task 1 GitHub workflow deployment described above uses SQL authentication for the apps and Entra authentication for migrations, without Key Vault.
 2. The resource group name created in azure portal will be **rg-{env name}**.
 
 You can also run the sample directly locally (See below).
