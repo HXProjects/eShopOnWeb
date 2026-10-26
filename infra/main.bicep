@@ -35,6 +35,104 @@ var quotedSqlAppPassword = replace(sqlAppPassword, '"', '""')
 var catalogConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
 var identityConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
 
+resource databaseKeyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: 'kv-${uniqueString(resourceGroup().id, environmentName)}'
+  location: location
+  tags: tags
+  properties:{
+    tenantId: tenant().tenantId
+    sku: {
+      family: 'A'
+      name: 'standard'
+    }
+    enableRbacAuthorization: false
+    accessPolicies:[]
+  }
+}
+
+resource catalogConnectionSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: databaseKeyVault
+  name: 'CatalogConnection'
+  properties: {
+    value: catalogConnectionString
+  }
+}
+
+resource identityConnectionSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: databaseKeyVault
+  name: 'IdentityConnection'
+  properties: {
+    value: identityConnectionString
+  }
+}
+
+var catalogConnectionReference = '@Microsoft.KeyVault(SecretUri=${catalogConnectionSecret.properties.secretUriWithVersion})'
+var identityConnectionReference = '@Microsoft.KeyVault(SecretUri=${identityConnectionSecret.properties.secretUriWithVersion})'
+
+resource databaseKeyVaultAccessPolicies 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = {
+  parent: databaseKeyVault
+  name: 'add'
+  properties: {
+    accessPolicies: [
+      {
+        tenantId: tenant().tenantId
+        objectId: web1.outputs.identityPrincipalId
+        permissions:{
+          secrets: [
+            'get'
+          ]
+        }
+      }
+      {
+        tenantId: tenant().tenantId
+        objectId: web2.outputs.identityPrincipalId
+        permissions:{
+          secrets: [
+            'get'
+          ]
+        }
+      }
+      {
+        tenantId: tenant().tenantId
+        objectId: publicApi.outputs.identityPrincipalId
+        permissions: {
+          secrets: [
+            'get'
+          ]
+        }
+      }
+      {
+        tenantId: tenant().tenantId
+        objectId: web1StagingSlot.identity.principalId
+        permissions: {
+          secrets: [
+            'get'
+          ]
+        }
+      }
+      {
+        tenantId: tenant().tenantId
+        objectId: web2StagingSlot.identity.principalId
+        permissions: {
+         secrets: [
+            'get'
+          ]
+        }
+      }
+      {
+        tenantId: tenant().tenantId
+        objectId: publicApiStagingSlot.identity.principalId
+        permissions: {
+          secrets: [
+            'get'
+          ]
+        }
+      }
+    ]
+  }
+}
+
+
 resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
   name: 'sql-${uniqueString(resourceGroup().id, environmentName)}'
   location: location
@@ -248,8 +346,8 @@ module web1 './core/host/appservice.bicep' = {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
-      ConnectionStrings__CatalogConnection: catalogConnectionString
-      ConnectionStrings__IdentityConnection: identityConnectionString
+      ConnectionStrings__CatalogConnection: catalogConnectionReference
+      ConnectionStrings__IdentityConnection: identityConnectionReference
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -286,11 +384,11 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         }
         {
           name: 'ConnectionStrings__CatalogConnection'
-          value: catalogConnectionString
+          value: catalogConnectionReference
         }
         {
           name: 'ConnectionStrings__IdentityConnection'
-          value: identityConnectionString
+          value: identityConnectionReference
         }
       ]
     }
@@ -332,11 +430,11 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         }
         {
           name: 'ConnectionStrings__CatalogConnection'
-          value: catalogConnectionString
+          value: catalogConnectionReference
         }
         {
           name: 'ConnectionStrings__IdentityConnection'
-          value: identityConnectionString
+          value: identityConnectionReference
         }
       ]
     }
@@ -362,8 +460,8 @@ module web2 './core/host/appservice.bicep' = {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
-      ConnectionStrings__CatalogConnection: catalogConnectionString
-      ConnectionStrings__IdentityConnection: identityConnectionString
+      ConnectionStrings__CatalogConnection: catalogConnectionReference
+      ConnectionStrings__IdentityConnection: identityConnectionReference
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
     }
   }
@@ -386,8 +484,8 @@ module publicApi './core/host/appservice.bicep' = {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
-      ConnectionStrings__CatalogConnection: catalogConnectionString
-      ConnectionStrings__IdentityConnection: identityConnectionString
+      ConnectionStrings__CatalogConnection: catalogConnectionReference
+      ConnectionStrings__IdentityConnection: identityConnectionReference
     }
   }
 }
@@ -423,11 +521,11 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         }
         {
           name: 'ConnectionStrings__CatalogConnection'
-          value: catalogConnectionString
+          value: catalogConnectionReference
         }
         {
           name: 'ConnectionStrings__IdentityConnection'
-          value: identityConnectionString
+          value: identityConnectionReference
         }
         {
           name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
