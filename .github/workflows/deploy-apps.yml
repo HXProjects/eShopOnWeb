@@ -152,7 +152,7 @@ jobs:
             host=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$app" --slot staging \
               --query defaultHostName --output tsv)
             path="/"
-            if [[ "$app" == "$API_NAME" ]]; then path="/api/catalog-items"; fi
+            if [[ "$app" == "$API_NAME" ]]; then path="/api/catalog-items?PageIndex=0&PageSize=12"; fi
             response=$(curl --fail --silent --show-error --retry 12 --retry-delay 10 \
               --retry-all-errors --max-time 60 "https://${host}${path}")
             if ! grep -Fq '.NET Bot Black Sweatshirt' <<< "$response"; then
