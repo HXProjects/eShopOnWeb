@@ -15,6 +15,7 @@
     <Project Path="src/eShopWeb.AppHost/eShopWeb.AppHost.csproj" />
     <Project Path="src/Infrastructure/Infrastructure.csproj" />
     <Project Path="src/DataMigrationOrchestrator/DataMigrationOrchestrator.csproj" />
+    <Project Path="src/OrderDetailsReserver/OrderDetailsReserver.csproj" />
     <Project Path="src/PublicApi/PublicApi.csproj" />
     <Project Path="src/Web/Web.csproj" />
   </Folder>
