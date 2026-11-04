@@ -22,6 +22,11 @@ on:
         required: true
         default: 'eshop'
         type: string
+      gmail_connection_name:
+        description: 'Existing authorized Gmail API connection resource name (empty skips email workflow)'
+        required: false
+        default: ''
+        type: string
       order_notification_recipient:
         description: 'Order failure notification email (can be set later)'
         required: false
@@ -54,8 +59,7 @@ jobs:
         env:
           SQL_ADMIN_PASSWORD: ${{ secrets.SQL_ADMIN_PASSWORD }}
           SQL_APP_PASSWORD: ${{ secrets.SQL_APP_PASSWORD }}
-          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
-          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+          GMAIL_CONNECTION_NAME: ${{ inputs.gmail_connection_name }}
           RESOURCE_GROUP: ${{ inputs.resource_group }}
           ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           LOCATION: ${{ inputs.location }}
@@ -72,8 +76,9 @@ jobs:
             echo "::error::The SQL_APP_PASSWORD repository secret is required."
             exit 1
           fi
-          if [[ -z "$GMAIL_CLIENT_ID" || -z "$GMAIL_CLIENT_SECRET" ]]; then
-            echo "::error::The GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET repository secrets are required."
+          if [[ "$ENABLE_ORDER_FAILURE_NOTIFICATIONS" == "true" &&
+                -z "${GMAIL_CONNECTION_NAME//[[:space:]]/}" ]]; then
+            echo "::error::An existing authorized Gmail connection name is required when order failure notifications are enabled."
             exit 1
           fi
           if [[ "$ENABLE_ORDER_FAILURE_NOTIFICATIONS" == "true" &&
@@ -104,8 +109,7 @@ jobs:
               sqlAppPassword="$SQL_APP_PASSWORD" \
               sqlEntraAdminName="$adminName" \
               sqlEntraAdminObjectId="$adminObjectId" \
-              gmailClientId="$GMAIL_CLIENT_ID" \
-              gmailClientSecret="$GMAIL_CLIENT_SECRET" \
+              gmailConnectionName="$GMAIL_CONNECTION_NAME" \
               orderNotificationRecipient="$ORDER_NOTIFICATION_RECIPIENT" \
               enableOrderFailureNotifications="$ENABLE_ORDER_FAILURE_NOTIFICATIONS" \
             --output none; then

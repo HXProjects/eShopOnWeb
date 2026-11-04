@@ -92,22 +92,37 @@ Also create a separate repository secret named `SQL_APP_PASSWORD` for the applic
 
 ### Configure order failure emails with Gmail
 
-The provisioning workflow also requires repository secrets `GMAIL_CLIENT_ID` and
-`GMAIL_CLIENT_SECRET` from your Google OAuth web application. Enable the Gmail API,
-configure `https://global.consent.azure-apim.net/redirect` as an authorized redirect
-URI, and add your sending account as a test user while the Google app is in Testing.
-Personal Gmail accounts require the connector's **Bring your own application**
-authentication when used with Service Bus. Never commit the downloaded credentials.
+Email setup uses an existing, manually authorized Gmail API connection:
 
-Initially leave **Enable order failure notifications** unchecked. After provisioning,
-authorize the `order-notification-gmail` API connection in Azure Portal using your
-Google account. Then provide an order notification recipient and enable notifications
-through the provisioning workflow. Google OAuth apps in Testing can require
-reauthorization after seven days. The Logic App's Service Bus identity must also have
-receive access before the workflow can process dead-lettered messages.
+1. For a fresh environment, run provisioning with **Gmail connection name** empty
+   and **Enable order failure notifications** unchecked. This omits the email Logic
+   App, its Service Bus API connection, and its receiver role assignment.
+2. Enable the Gmail API in your Google OAuth web application. Configure
+   `https://global.consent.azure-apim.net/redirect/gmail` as an authorized redirect
+   URI (use the exact callback shown by Google if it differs), and add your sending
+   account as a test user while the Google app is in Testing.
+3. Create and authorize a Gmail API connection in Azure Portal using **Bring your
+   own application**. Use the same resource group and primary location as provisioning.
+   The Logic App Designer can create this connection from a temporary Consumption
+   workflow; that temporary workflow need not be enabled.
+4. Rerun provisioning with the connection's **resource name**, not its display name
+   (for example, `gmail`). Leave notifications disabled until the Logic App identity
+   has Service Bus receive access. Then rerun with a recipient and notifications enabled.
 
-The template no longer references the previous Outlook connection. Incremental
-deployment does not delete that existing resource.
+Bicep references the Gmail connection without modifying its credentials or authorization.
+Personal Gmail accounts require **Bring your own application** authentication with
+Service Bus. Google OAuth apps in Testing can require reauthorization after seven days.
+The workflow no longer requires `GMAIL_CLIENT_ID` or `GMAIL_CLIENT_SECRET` repository
+secrets. Enter these credentials only in the Azure connection authorization form;
+never commit the downloaded credentials.
+
+Service Bus role assignments are skipped by default (`assignServiceBusRoles = false`).
+An authorized administrator must grant the required access, or deploy with that parameter
+enabled using an identity permitted to assign roles.
+
+Incremental deployment does not delete older Outlook/Gmail connections or a previously
+created notification workflow when its connection-name input is cleared. Disable an
+existing notification workflow explicitly before omitting it from subsequent deployments.
 
 ## Running the sample using Azd template
 

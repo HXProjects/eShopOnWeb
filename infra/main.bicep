@@ -31,12 +31,8 @@ param sqlEntraAdminObjectId string
 @description('Email address for order-reservation failure notifications. Set before testing email delivery.')
 param orderNotificationRecipient string = ''
 
-@description('Google OAuth client ID for the Gmail connector using your own application.')
-param gmailClientId string
-
-@secure()
-@description('Google OAuth client secret for the Gmail connector. Supply securely; never commit it.')
-param gmailClientSecret string
+@description('Resource name of an existing authorized Gmail API connection in this resource group and primary location. Leave empty to omit the email workflow.')
+param gmailConnectionName string = ''
 
 @description('Enable order failure emails only after Gmail is authorized and a recipient is configured.')
 param enableOrderFailureNotifications bool = false
@@ -44,23 +40,13 @@ param enableOrderFailureNotifications bool = false
 @description('Create Service Bus role assignments. Requires permission to assign Azure roles.')
 param assignServiceBusRoles bool = false
 
-resource orderNotificationGmailConnection 'Microsoft.Web/connections@2016-06-01' = {
-  name: 'order-notification-gmail'
-  location: location
-  properties: {
-    displayName: 'order-notification-gmail'
-    api: {
-      id: subscriptionResourceId(
-        'Microsoft.Web/locations/managedApis',
-        location,
-        'gmail'
-      )
-    }
-    parameterValues: {}
-  }
+var configureOrderFailureNotifications = !empty(gmailConnectionName)
+
+resource orderNotificationGmailConnection 'Microsoft.Web/connections@2016-06-01' existing = if (configureOrderFailureNotifications) {
+  name: gmailConnectionName
 }
 
-resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-06-01' = {
+resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-06-01' = if (configureOrderFailureNotifications) {
   name: 'order-notification-servicebus'
   location: location
   properties: {
@@ -83,7 +69,7 @@ resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-0
   }
 }
 
-resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
+resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (configureOrderFailureNotifications) {
   name: 'logic-order-failure-${resourceToken}'
   location: location
   tags: tags
@@ -96,8 +82,8 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
       '$connections': {
         value: {
           servicebus: {
-            connectionId: orderNotificationServiceBusConnection.id
-            connectionName: orderNotificationServiceBusConnection.name
+            connectionId: orderNotificationServiceBusConnection!.id
+            connectionName: orderNotificationServiceBusConnection!.name
             id: subscriptionResourceId(
               'Microsoft.Web/locations/managedApis',
               location,
@@ -110,8 +96,8 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
             }
           }
           gmail: {
-            connectionId: orderNotificationGmailConnection.id
-            connectionName: orderNotificationGmailConnection.name
+            connectionId: orderNotificationGmailConnection!.id
+            connectionName: orderNotificationGmailConnection!.name
             id: subscriptionResourceId(
               'Microsoft.Web/locations/managedApis',
               location,
@@ -561,7 +547,7 @@ resource orderDetailsReserverServiceBusReceiver 'Microsoft.Authorization/roleAss
   }
 }
 
-resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
+resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles && configureOrderFailureNotifications) {
   name: guid(orderReservationsQueue.id, 'order-failure-notification-receiver')
   scope: orderReservationsQueue
   properties: {
@@ -569,7 +555,7 @@ resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/rol
       'Microsoft.Authorization/roleDefinitions',
       '4f6d3b9b-027b-4f4c-914f-0e5a2a2247e0'
     )
-    principalId: orderFailureNotification.identity.principalId
+    principalId: orderFailureNotification!.identity.principalId
     principalType: 'ServicePrincipal'
   }
 }
