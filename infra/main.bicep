@@ -31,25 +31,42 @@ param sqlEntraAdminObjectId string
 @description('Email address for order-reservation failure notifications. Set before testing email delivery.')
 param orderNotificationRecipient string = ''
 
-@description('Enable order failure emails only after Outlook is authorized and a recipient is configured.')
+@description('Google OAuth client ID for the Gmail connector using your own application.')
+param gmailClientId string
+
+@secure()
+@description('Google OAuth client secret for the Gmail connector. Supply securely; never commit it.')
+param gmailClientSecret string
+
+@description('Enable order failure emails only after Gmail is authorized and a recipient is configured.')
 param enableOrderFailureNotifications bool = false
 
 @description('Create Service Bus role assignments. Requires permission to assign Azure roles.')
 param assignServiceBusRoles bool = false
 
-resource orderNotificationOutlookConnection 'Microsoft.Web/connections@2016-06-01' = {
-  name: 'order-notification-outlook'
+resource orderNotificationGmailConnection 'Microsoft.Web/connections@2016-06-01' = {
+  name: 'order-notification-gmail'
   location: location
   properties: {
-    displayName: 'order-notification-outlook'
+    displayName: 'order-notification-gmail'
     api: {
       id: subscriptionResourceId(
         'Microsoft.Web/locations/managedApis',
         location,
-        'office365'
+        'gmail'
       )
     }
-    parameterValues: {}
+    parameterValueSet: {
+      name: 'byoa'
+      values: {
+        clientId: {
+          value: gmailClientId
+        }
+        clientSecret: {
+          value: gmailClientSecret
+        }
+      }
+    }
   }
 }
 
@@ -102,13 +119,13 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
               }
             }
           }
-          office365: {
-            connectionId: orderNotificationOutlookConnection.id
-            connectionName: orderNotificationOutlookConnection.name
+          gmail: {
+            connectionId: orderNotificationGmailConnection.id
+            connectionName: orderNotificationGmailConnection.name
             id: subscriptionResourceId(
               'Microsoft.Web/locations/managedApis',
               location,
-              'office365'
+              'gmail'
             )
           }
         }
@@ -151,7 +168,7 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
           inputs: {
             host: {
               connection: {
-                name: '@parameters(\'$connections\')[\'office365\'][\'connectionId\']'
+                name: '@parameters(\'$connections\')[\'gmail\'][\'connectionId\']'
               }
             }
             method: 'post'

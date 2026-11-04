@@ -90,6 +90,25 @@ Before running the **1 Provision Infrastructure** workflow, create a GitHub Acti
 
 Also create a separate repository secret named `SQL_APP_PASSWORD` for the application database user `eshop_app`. 
 
+### Configure order failure emails with Gmail
+
+The provisioning workflow also requires repository secrets `GMAIL_CLIENT_ID` and
+`GMAIL_CLIENT_SECRET` from your Google OAuth web application. Enable the Gmail API,
+configure `https://global.consent.azure-apim.net/redirect` as an authorized redirect
+URI, and add your sending account as a test user while the Google app is in Testing.
+Personal Gmail accounts require the connector's **Bring your own application**
+authentication when used with Service Bus. Never commit the downloaded credentials.
+
+Initially leave **Enable order failure notifications** unchecked. After provisioning,
+authorize the `order-notification-gmail` API connection in Azure Portal using your
+Google account. Then provide an order notification recipient and enable notifications
+through the provisioning workflow. Google OAuth apps in Testing can require
+reauthorization after seven days. The Logic App's Service Bus identity must also have
+receive access before the workflow can process dead-lettered messages.
+
+The template no longer references the previous Outlook connection. Incremental
+deployment does not delete that existing resource.
+
 ## Running the sample using Azd template
 
 The store's home page should look like this:

@@ -28,7 +28,7 @@ on:
         default: ''
         type: string
       enable_order_failure_notifications:
-        description: 'Enable only after Outlook is authorized and a recipient is configured'
+        description: 'Enable only after Gmail is authorized and a recipient is configured'
         required: false
         default: false
         type: boolean
@@ -54,6 +54,8 @@ jobs:
         env:
           SQL_ADMIN_PASSWORD: ${{ secrets.SQL_ADMIN_PASSWORD }}
           SQL_APP_PASSWORD: ${{ secrets.SQL_APP_PASSWORD }}
+          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
           RESOURCE_GROUP: ${{ inputs.resource_group }}
           ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           LOCATION: ${{ inputs.location }}
@@ -68,6 +70,10 @@ jobs:
           fi
           if [[ -z "$SQL_APP_PASSWORD" ]]; then
             echo "::error::The SQL_APP_PASSWORD repository secret is required."
+            exit 1
+          fi
+          if [[ -z "$GMAIL_CLIENT_ID" || -z "$GMAIL_CLIENT_SECRET" ]]; then
+            echo "::error::The GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET repository secrets are required."
             exit 1
           fi
           if [[ "$ENABLE_ORDER_FAILURE_NOTIFICATIONS" == "true" &&
@@ -98,6 +104,8 @@ jobs:
               sqlAppPassword="$SQL_APP_PASSWORD" \
               sqlEntraAdminName="$adminName" \
               sqlEntraAdminObjectId="$adminObjectId" \
+              gmailClientId="$GMAIL_CLIENT_ID" \
+              gmailClientSecret="$GMAIL_CLIENT_SECRET" \
               orderNotificationRecipient="$ORDER_NOTIFICATION_RECIPIENT" \
               enableOrderFailureNotifications="$ENABLE_ORDER_FAILURE_NOTIFICATIONS" \
             --output none; then
