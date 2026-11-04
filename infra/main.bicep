@@ -56,17 +56,7 @@ resource orderNotificationGmailConnection 'Microsoft.Web/connections@2016-06-01'
         'gmail'
       )
     }
-    parameterValueSet: {
-      name: 'byoa'
-      values: {
-        clientId: {
-          value: gmailClientId
-        }
-        clientSecret: {
-          value: gmailClientSecret
-        }
-      }
-    }
+    parameterValues: {}
   }
 }
 
