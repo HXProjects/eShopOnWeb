@@ -468,8 +468,8 @@ resource orderReservationsNamespace 'Microsoft.ServiceBus/namespaces@2024-01-01'
   location: location
   tags: tags
   sku: {
-    name: 'Standard'
-    tier: 'Standard'
+    name: 'Basic'
+    tier: 'Basic'
   }
 }
 
