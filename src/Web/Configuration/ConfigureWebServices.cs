@@ -1,4 +1,6 @@
 ﻿using Mediator;
+using Azure.Identity;
+using Azure.Messaging.ServiceBus;
 using Microsoft.eShopWeb.Web.Interfaces;
 using Microsoft.eShopWeb.Web.Services;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
@@ -14,10 +16,32 @@ public static class ConfigureWebServices
         services.AddScoped<IBasketViewModelService, BasketViewModelService>();
         services.AddScoped<CatalogViewModelService>();
         services.AddScoped<ICatalogItemViewModelService, CatalogItemViewModelService>();
+        services.AddScoped<IOrderReservationSender, OrderReservationSender>();
         services.Configure<CatalogSettings>(configuration);
         services.AddScoped<ICatalogViewModelService, CachedCatalogViewModelService>();
         services.AddHttpClient<IOrderRequestSender, OrderRequestSender>();
-        
+        services.AddSingleton<ServiceBusClient>(_ =>
+        {
+            var fullyQualifiedNamespace =
+                configuration["ServiceBusConnection:fullyQualifiedNamespace"]
+                ?? throw new InvalidOperationException(
+                    "ServiceBusConnection:fullyQualifiedNamespace configuration is missing.");
+
+            return new ServiceBusClient(
+                fullyQualifiedNamespace,
+                new DefaultAzureCredential());
+        });
+        services.AddSingleton<ServiceBusSender>(serviceProvider =>
+        {
+            var queueName = configuration["OrderReservationsQueue"]
+                ?? throw new InvalidOperationException(
+                    "OrderReservationsQueue configuration is missing.");
+
+            return serviceProvider
+                .GetRequiredService<ServiceBusClient>()
+                .CreateSender(queueName);
+        });
+
         return services;
     }
 }

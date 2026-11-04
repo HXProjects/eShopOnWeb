@@ -28,6 +28,169 @@ param sqlEntraAdminName string
 @description('Object ID of the Microsoft Entra principal that administers Azure SQL.')
 param sqlEntraAdminObjectId string
 
+@description('Email address for order-reservation failure notifications. Set before testing email delivery.')
+param orderNotificationRecipient string = ''
+
+@description('Enable order failure emails only after Outlook is authorized and a recipient is configured.')
+param enableOrderFailureNotifications bool = false
+
+resource orderNotificationOutlookConnection 'Microsoft.Web/connections@2016-06-01' = {
+  name: 'order-notification-outlook'
+  location: location
+  properties: {
+    displayName: 'order-notification-outlook'
+    api: {
+      id: subscriptionResourceId(
+        'Microsoft.Web/locations/managedApis',
+        location,
+        'office365'
+      )
+    }
+    parameterValues: {}
+  }
+}
+
+resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-06-01' = {
+  name: 'order-notification-servicebus'
+  location: location
+  properties: {
+    displayName: 'order-notification-servicebus'
+    api: {
+      id: subscriptionResourceId(
+        'Microsoft.Web/locations/managedApis',
+        location,
+        'servicebus'
+      )
+    }
+    parameterValueSet: {
+      name: 'managedIdentityAuth'
+      values: {
+        namespaceEndpoint: {
+          value: 'sb://${orderReservationsNamespace.name}.servicebus.windows.net'
+        }
+      }
+    }
+  }
+}
+
+resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
+  name: 'logic-order-failure-${resourceToken}'
+  location: location
+  tags: tags
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    state: enableOrderFailureNotifications ? 'Enabled' : 'Disabled'
+    parameters: {
+      '$connections': {
+        value: {
+          servicebus: {
+            connectionId: orderNotificationServiceBusConnection.id
+            connectionName: orderNotificationServiceBusConnection.name
+            id: subscriptionResourceId(
+              'Microsoft.Web/locations/managedApis',
+              location,
+              'servicebus'
+            )
+            connectionProperties: {
+              authentication: {
+                type: 'ManagedServiceIdentity'
+              }
+            }
+          }
+          office365: {
+            connectionId: orderNotificationOutlookConnection.id
+            connectionName: orderNotificationOutlookConnection.name
+            id: subscriptionResourceId(
+              'Microsoft.Web/locations/managedApis',
+              location,
+              'office365'
+            )
+          }
+        }
+      }
+    }
+    definition: {
+      '$schema': 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#'
+      contentVersion: '1.0.0.0'
+      parameters: {
+        '$connections': {
+          type: 'Object'
+          defaultValue: {}
+        }
+      }
+      triggers: {
+        When_dead_letter_message_received: {
+          type: 'ApiConnection'
+          recurrence: {
+            frequency: 'Minute'
+            interval: 1
+          }
+          inputs: {
+            host: {
+              connection: {
+                name: '@parameters(\'$connections\')[\'servicebus\'][\'connectionId\']'
+              }
+            }
+            method: 'get'
+            path: '/@{encodeURIComponent(\'${orderReservationsQueueName}\')}/messages/head/peek'
+            queries: {
+              queueType: 'DeadLetter'
+            }
+          }
+        }
+      }
+      actions: {
+        Send_order_failure_email: {
+          type: 'ApiConnection'
+          runAfter: {}
+          inputs: {
+            host: {
+              connection: {
+                name: '@parameters(\'$connections\')[\'office365\'][\'connectionId\']'
+              }
+            }
+            method: 'post'
+            path: '/v2/Mail'
+            body: {
+              To: orderNotificationRecipient
+              Subject: 'Order reservation failed - manual processing required'
+              Body: '''
+                <p>The order request could not be saved to Blob Storage. Please process it manually.</p>
+                <pre>@{replace(replace(replace(base64ToString(triggerBody()?['ContentData']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}</pre>
+                '''
+              Importance: 'High'
+            }
+          }
+        }
+        Complete_dead_letter_message: {
+          type: 'ApiConnection'
+          runAfter: {
+            Send_order_failure_email: [
+              'Succeeded'
+            ]
+          }
+          inputs: {
+            host: {
+              connection: {
+                name: '@parameters(\'$connections\')[\'servicebus\'][\'connectionId\']'
+              }
+            }
+            method: 'delete'
+            path: '/@{encodeURIComponent(\'${orderReservationsQueueName}\')}/messages/complete'
+            queries: {
+              lockToken: '@triggerBody()?[\'LockToken\']'
+              queueType: 'DeadLetter'
+            }
+          }
+        }
+      }
+      outputs: {}
+    }
+  }
+}
+
 var abbrs = loadJsonContent('./abbreviations.json')
 var resourceToken = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
@@ -278,8 +441,42 @@ resource orderStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     supportsHttpsTrafficOnly: true
   }
 }
+
+resource orderStorageBlobService 'Microsoft.Storage/storageAccounts/blobServices@2023-01-01' = {
+  parent: orderStorage
+  name: 'default'
+}
+
+resource orderReservationsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
+  parent: orderStorageBlobService
+  name: 'order-reservations'
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
 var orderStorageKey = orderStorage.listKeys().keys[0].value
 var orderStorageConnectionString = 'DefaultEndpointsProtocol=https;AccountName=${orderStorage.name};AccountKey=${orderStorageKey};EndpointSuffix=${environment().suffixes.storage}'
+
+var orderReservationsQueueName = 'order-reservations'
+
+resource orderReservationsNamespace 'Microsoft.ServiceBus/namespaces@2024-01-01' = {
+  name: 'sb-${uniqueString(resourceGroup().id, environmentName)}'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Standard'
+    tier: 'Standard'
+  }
+}
+
+resource orderReservationsQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
+  parent: orderReservationsNamespace
+  name: orderReservationsQueueName
+  properties: {
+    maxDeliveryCount: 1
+  }
+}
 
 // App Service Plan — Region 1 (Web #1)
 module appServicePlan1 './core/host/appserviceplan.bicep' = {
@@ -317,6 +514,56 @@ module orderItemsReserver './core/host/appservice.bicep' = {
   }
 }
 
+module orderDetailsReserver './core/host/appservice.bicep' = {
+  name: 'orderDetailsReserver'
+  params: {
+    managedIdentity: true
+    name: '${abbrs.webSitesAppService}odr-${resourceToken}'
+    location: location
+    tags: union(tags, { 'azd-service-name': 'orderDetailsReserver' })
+    appServicePlanId: appServicePlan1.outputs.id
+    runtimeName: 'dotnet-isolated'
+    runtimeVersion: '10.0'
+    kind: 'functionapp'
+    appSettings: {
+      FUNCTIONS_EXTENSION_VERSION: '~4'
+      FUNCTIONS_WORKER_RUNTIME: 'dotnet-isolated'
+      AzureWebJobsStorage: orderStorageConnectionString
+      WEBSITE_RUN_FROM_PACKAGE: '1'
+      ServiceBusConnection__fullyQualifiedNamespace: '${orderReservationsNamespace.name}.servicebus.windows.net'
+      OrderReservationsQueue: orderReservationsQueueName
+      OrderReservationsBlobConnection: orderStorageConnectionString
+      OrderReservationsBlobContainer: orderReservationsContainer.name
+    }
+  }
+}
+
+resource orderDetailsReserverServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(orderReservationsQueue.id, 'orderDetailsReserver-servicebus-receiver')
+  scope: orderReservationsQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      '4f6d3b9b-027b-4f4c-914f-0e5a2a2247e0'
+    )
+    principalId: orderDetailsReserver.outputs.identityPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(orderReservationsQueue.id, 'order-failure-notification-receiver')
+  scope: orderReservationsQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      '4f6d3b9b-027b-4f4c-914f-0e5a2a2247e0'
+    )
+    principalId: orderFailureNotification.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 // App Service Plan — Region 2 (Web #2 + PublicApi)
 module appServicePlan2 './core/host/appserviceplan.bicep' = {
   name: 'appserviceplan2'
@@ -349,6 +596,8 @@ module web1 './core/host/appservice.bicep' = {
       ConnectionStrings__CatalogConnection: catalogConnectionReference
       ConnectionStrings__IdentityConnection: identityConnectionReference
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
+      ServiceBusConnection__fullyQualifiedNamespace: '${orderReservationsNamespace.name}.servicebus.windows.net'
+      OrderReservationsQueue: orderReservationsQueueName
     }
   }
 }
@@ -389,6 +638,14 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
         {
           name: 'ConnectionStrings__IdentityConnection'
           value: identityConnectionReference
+        }
+        {
+          name: 'ServiceBusConnection__fullyQualifiedNamespace'
+          value: '${orderReservationsNamespace.name}.servicebus.windows.net'
+        }
+        {
+          name: 'OrderReservationsQueue'
+          value: orderReservationsQueueName
         }
       ]
     }
@@ -436,6 +693,14 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
           name: 'ConnectionStrings__IdentityConnection'
           value: identityConnectionReference
         }
+        {
+          name: 'ServiceBusConnection__fullyQualifiedNamespace'
+          value: '${orderReservationsNamespace.name}.servicebus.windows.net'
+        }
+        {
+          name: 'OrderReservationsQueue'
+          value: orderReservationsQueueName
+        }
       ]
     }
     httpsOnly: true
@@ -463,7 +728,61 @@ module web2 './core/host/appservice.bicep' = {
       ConnectionStrings__CatalogConnection: catalogConnectionReference
       ConnectionStrings__IdentityConnection: identityConnectionReference
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
+      ServiceBusConnection__fullyQualifiedNamespace: '${orderReservationsNamespace.name}.servicebus.windows.net'
+      OrderReservationsQueue: orderReservationsQueueName
     }
+  }
+}
+
+resource web1ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(orderReservationsQueue.id, 'web1-servicebus-data-sender')
+  scope: orderReservationsQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
+    )
+    principalId: web1.outputs.identityPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource web2ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(orderReservationsQueue.id, 'web2-servicebus-data-sender')
+  scope: orderReservationsQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
+    )
+    principalId: web2.outputs.identityPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource web1StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(orderReservationsQueue.id, 'web1-staging-servicebus-data-sender')
+  scope: orderReservationsQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
+    )
+    principalId: web1StagingSlot.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource web2StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(orderReservationsQueue.id, 'web2-staging-servicebus-data-sender')
+  scope: orderReservationsQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
+    )
+    principalId: web2StagingSlot.identity.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
