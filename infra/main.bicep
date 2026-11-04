@@ -34,6 +34,9 @@ param orderNotificationRecipient string = ''
 @description('Enable order failure emails only after Outlook is authorized and a recipient is configured.')
 param enableOrderFailureNotifications bool = false
 
+@description('Create Service Bus role assignments. Requires permission to assign Azure roles.')
+param assignServiceBusRoles bool = false
+
 resource orderNotificationOutlookConnection 'Microsoft.Web/connections@2016-06-01' = {
   name: 'order-notification-outlook'
   location: location
@@ -538,7 +541,7 @@ module orderDetailsReserver './core/host/appservice.bicep' = {
   }
 }
 
-resource orderDetailsReserverServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource orderDetailsReserverServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
   name: guid(orderReservationsQueue.id, 'orderDetailsReserver-servicebus-receiver')
   scope: orderReservationsQueue
   properties: {
@@ -551,7 +554,7 @@ resource orderDetailsReserverServiceBusReceiver 'Microsoft.Authorization/roleAss
   }
 }
 
-resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
   name: guid(orderReservationsQueue.id, 'order-failure-notification-receiver')
   scope: orderReservationsQueue
   properties: {
@@ -734,7 +737,7 @@ module web2 './core/host/appservice.bicep' = {
   }
 }
 
-resource web1ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource web1ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
   name: guid(orderReservationsQueue.id, 'web1-servicebus-data-sender')
   scope: orderReservationsQueue
   properties: {
@@ -747,7 +750,7 @@ resource web1ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-0
   }
 }
 
-resource web2ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource web2ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
   name: guid(orderReservationsQueue.id, 'web2-servicebus-data-sender')
   scope: orderReservationsQueue
   properties: {
@@ -760,7 +763,7 @@ resource web2ServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-0
   }
 }
 
-resource web1StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource web1StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
   name: guid(orderReservationsQueue.id, 'web1-staging-servicebus-data-sender')
   scope: orderReservationsQueue
   properties: {
@@ -773,7 +776,7 @@ resource web1StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@20
   }
 }
 
-resource web2StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource web2StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (assignServiceBusRoles) {
   name: guid(orderReservationsQueue.id, 'web2-staging-servicebus-data-sender')
   scope: orderReservationsQueue
   properties: {
