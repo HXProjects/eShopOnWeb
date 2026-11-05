@@ -23,7 +23,7 @@ on:
         default: 'eshop'
         type: string
       gmail_connection_name:
-        description: 'Existing authorized Gmail API connection resource name (empty skips email workflow)'
+        description: 'Existing authorized Gmail API connection resource name (empty creates disabled setup workflow)'
         required: false
         default: ''
         type: string

@@ -95,20 +95,25 @@ Also create a separate repository secret named `SQL_APP_PASSWORD` for the applic
 Email setup uses an existing, manually authorized Gmail API connection:
 
 1. For a fresh environment, run provisioning with **Gmail connection name** empty
-   and **Enable order failure notifications** unchecked. This omits the email Logic
-   App, its Service Bus API connection, and its receiver role assignment.
+   and **Enable order failure notifications** unchecked. This creates the real
+   order-failure Logic App disabled, with its SAS-authorized Service Bus connection
+   and a Gmail setup placeholder. Email and message-completion actions are omitted
+   until an authorized Gmail connection is supplied. Do not enable or run this
+   setup workflow manually.
 2. Enable the Gmail API in your Google OAuth web application. Configure
    `https://global.consent.azure-apim.net/redirect/gmail` as an authorized redirect
    URI (use the exact callback shown by Google if it differs), and add your sending
    account as a test user while the Google app is in Testing.
 3. Create and authorize a Gmail API connection in Azure Portal using **Bring your
    own application**. Use the same resource group and primary location as provisioning.
-   The Logic App Designer can create this connection from a temporary Consumption
-   workflow; that temporary workflow need not be enabled.
+   Open the provisioned `logic-order-failure-<environment-name>` Logic App's Designer
+   and add a Gmail **Send email** action to create the connection. Keep the workflow
+   disabled. No temporary Logic App is required.
 4. Rerun provisioning with the connection's **resource name**, not its display name
    (for example, `gmail`). Leave notifications disabled until the Gmail and Service
    Bus connections are confirmed connected. Then rerun with a recipient and
-   notifications enabled.
+   notifications enabled. Provisioning replaces the setup workflow and any manually
+   added action with the complete email and message-completion workflow.
 
 Bicep references the Gmail connection without modifying its credentials or authorization.
 Personal Gmail accounts require **Bring your own application** authentication with
@@ -132,9 +137,9 @@ to the connector; no manual Service Bus authorization is required.
 Service Bus role assignments are not needed for SAS authentication. Leave
 `assignServiceBusRoles = false`, especially where role assignments are prohibited.
 
-Incremental deployment does not delete older Outlook/Gmail connections or a previously
-created notification workflow when its connection-name input is cleared. Disable an
-existing notification workflow explicitly before omitting it from subsequent deployments.
+Clearing the Gmail connection-name input on a subsequent provisioning run disables
+the order-failure workflow and restores its setup placeholder. Incremental deployment
+does not delete older Outlook/Gmail connection resources.
 
 ## Running the sample using Azd template
 

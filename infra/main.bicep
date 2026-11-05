@@ -31,7 +31,7 @@ param sqlEntraAdminObjectId string
 @description('Email address for order-reservation failure notifications. Set before testing email delivery.')
 param orderNotificationRecipient string = ''
 
-@description('Resource name of an existing authorized Gmail API connection in this resource group and primary location. Leave empty to omit the email workflow.')
+@description('Resource name of an existing authorized Gmail API connection in this resource group and primary location. Leave empty to create a disabled workflow for Gmail setup.')
 param gmailConnectionName string = ''
 
 @description('Enable order failure emails only after Gmail is authorized and a recipient is configured.')
@@ -46,7 +46,7 @@ resource orderNotificationGmailConnection 'Microsoft.Web/connections@2016-06-01'
   name: gmailConnectionName
 }
 
-resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-06-01' = if (configureOrderFailureNotifications) {
+resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-06-01' = {
   name: 'order-notification-servicebus'
   location: location
   properties: {
@@ -64,7 +64,7 @@ resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-0
   }
 }
 
-resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (configureOrderFailureNotifications) {
+resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
   name: 'logic-order-failure-${resourceToken}'
   location: location
   tags: tags
@@ -72,19 +72,20 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (c
     type: 'SystemAssigned'
   }
   properties: {
-    state: enableOrderFailureNotifications ? 'Enabled' : 'Disabled'
+    state: (configureOrderFailureNotifications && !empty(orderNotificationRecipient) && enableOrderFailureNotifications) ? 'Enabled' : 'Disabled'
     parameters: {
       '$connections': {
-        value: {
+        value: union({
           servicebus: {
-            connectionId: orderNotificationServiceBusConnection!.id
-            connectionName: orderNotificationServiceBusConnection!.name
+            connectionId: orderNotificationServiceBusConnection.id
+            connectionName: orderNotificationServiceBusConnection.name
             id: subscriptionResourceId(
               'Microsoft.Web/locations/managedApis',
               location,
               'servicebus'
             )
           }
+        }, configureOrderFailureNotifications ? {
           gmail: {
             connectionId: orderNotificationGmailConnection!.id
             connectionName: orderNotificationGmailConnection!.name
@@ -94,7 +95,7 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (c
               'gmail'
             )
           }
-        }
+        } : {})
       }
     }
     definition: {
@@ -127,7 +128,7 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (c
           }
         }
       }
-      actions: {
+      actions: configureOrderFailureNotifications ? {
         Send_order_failure_email: {
           type: 'ApiConnection'
           runAfter: {}
@@ -170,6 +171,12 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (c
               queueType: 'DeadLetter'
             }
           }
+        }
+      } : {
+        Gmail_setup_pending: {
+          type: 'Compose'
+          runAfter: {}
+          inputs: 'Keep this workflow disabled. Create and authorize a Gmail BYOA connection in Designer, then rerun provisioning with its resource name to install the email and message-completion actions.'
         }
       }
       outputs: {}
@@ -565,7 +572,7 @@ resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/rol
       'Microsoft.Authorization/roleDefinitions',
       '4f6d3b9b-027b-4f4c-914f-0e5a2a2247e0'
     )
-    principalId: orderFailureNotification!.identity.principalId
+    principalId: orderFailureNotification.identity.principalId
     principalType: 'ServicePrincipal'
   }
 }
