@@ -106,8 +106,9 @@ Email setup uses an existing, manually authorized Gmail API connection:
    The Logic App Designer can create this connection from a temporary Consumption
    workflow; that temporary workflow need not be enabled.
 4. Rerun provisioning with the connection's **resource name**, not its display name
-   (for example, `gmail`). Leave notifications disabled until the Logic App identity
-   has Service Bus receive access. Then rerun with a recipient and notifications enabled.
+   (for example, `gmail`). Leave notifications disabled until the Gmail and Service
+   Bus connections are confirmed connected. Then rerun with a recipient and
+   notifications enabled.
 
 Bicep references the Gmail connection without modifying its credentials or authorization.
 Personal Gmail accounts require **Bring your own application** authentication with
@@ -116,9 +117,20 @@ The workflow no longer requires `GMAIL_CLIENT_ID` or `GMAIL_CLIENT_SECRET` repos
 secrets. Enter these credentials only in the Azure connection authorization form;
 never commit the downloaded credentials.
 
-Service Bus role assignments are skipped by default (`assignServiceBusRoles = false`).
-An authorized administrator must grant the required access, or deploy with that parameter
-enabled using an identity permitted to assign roles.
+Both Web apps and their staging slots send order reservations using the Send-only
+`order-reservations-send` SAS policy. Bicep supplies its connection string in the
+`ServiceBusConnection` app setting; do not copy it into source control or logs.
+For local Web execution, configure the same setting through user secrets.
+
+The OrderDetailsReserver Function receives order reservations using the Listen-only
+`order-reservations-listen` SAS policy. Bicep supplies its connection string in the
+Function's `ServiceBusConnection` app setting.
+
+The Logic App's Service Bus API connection also uses the Listen-only
+`order-reservations-listen` SAS policy. Bicep supplies its connection string directly
+to the connector; no manual Service Bus authorization is required.
+Service Bus role assignments are not needed for SAS authentication. Leave
+`assignServiceBusRoles = false`, especially where role assignments are prohibited.
 
 Incremental deployment does not delete older Outlook/Gmail connections or a previously
 created notification workflow when its connection-name input is cleared. Disable an

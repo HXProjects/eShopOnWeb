@@ -1,5 +1,4 @@
 ﻿using Mediator;
-using Azure.Identity;
 using Azure.Messaging.ServiceBus;
 using Microsoft.eShopWeb.Web.Interfaces;
 using Microsoft.eShopWeb.Web.Services;
@@ -22,14 +21,12 @@ public static class ConfigureWebServices
         services.AddHttpClient<IOrderRequestSender, OrderRequestSender>();
         services.AddSingleton<ServiceBusClient>(_ =>
         {
-            var fullyQualifiedNamespace =
-                configuration["ServiceBusConnection:fullyQualifiedNamespace"]
+            var connectionString =
+                configuration["ServiceBusConnection"]
                 ?? throw new InvalidOperationException(
-                    "ServiceBusConnection:fullyQualifiedNamespace configuration is missing.");
+                    "ServiceBusConnection configuration is missing.");
 
-            return new ServiceBusClient(
-                fullyQualifiedNamespace,
-                new DefaultAzureCredential());
+            return new ServiceBusClient(connectionString);
         });
         services.AddSingleton<ServiceBusSender>(serviceProvider =>
         {

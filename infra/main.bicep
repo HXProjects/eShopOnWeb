@@ -58,13 +58,8 @@ resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-0
         'servicebus'
       )
     }
-    parameterValueSet: {
-      name: 'managedIdentityAuth'
-      values: {
-        namespaceEndpoint: {
-          value: 'sb://${orderReservationsNamespace.name}.servicebus.windows.net'
-        }
-      }
+    parameterValues: {
+      connectionString: orderReservationsListenPolicy.listKeys().primaryConnectionString
     }
   }
 }
@@ -89,11 +84,6 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = if (c
               location,
               'servicebus'
             )
-            connectionProperties: {
-              authentication: {
-                type: 'ManagedServiceIdentity'
-              }
-            }
           }
           gmail: {
             connectionId: orderNotificationGmailConnection!.id
@@ -466,6 +456,26 @@ resource orderReservationsNamespace 'Microsoft.ServiceBus/namespaces@2024-01-01'
   }
 }
 
+resource orderReservationsSendPolicy 'Microsoft.ServiceBus/namespaces/authorizationRules@2024-01-01' = {
+  parent: orderReservationsNamespace
+  name: 'order-reservations-send'
+  properties: {
+    rights: [
+      'Send'
+    ]
+  }
+}
+
+resource orderReservationsListenPolicy 'Microsoft.ServiceBus/namespaces/authorizationRules@2024-01-01' = {
+  parent: orderReservationsNamespace
+  name: 'order-reservations-listen'
+  properties: {
+    rights: [
+      'Listen'
+    ]
+  }
+}
+
 resource orderReservationsQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
   parent: orderReservationsNamespace
   name: orderReservationsQueueName
@@ -526,7 +536,7 @@ module orderDetailsReserver './core/host/appservice.bicep' = {
       FUNCTIONS_WORKER_RUNTIME: 'dotnet-isolated'
       AzureWebJobsStorage: orderStorageConnectionString
       WEBSITE_RUN_FROM_PACKAGE: '1'
-      ServiceBusConnection__fullyQualifiedNamespace: '${orderReservationsNamespace.name}.servicebus.windows.net'
+      ServiceBusConnection: orderReservationsListenPolicy.listKeys().primaryConnectionString
       OrderReservationsQueue: orderReservationsQueueName
       OrderReservationsBlobConnection: orderStorageConnectionString
       OrderReservationsBlobContainer: orderReservationsContainer.name
@@ -592,7 +602,7 @@ module web1 './core/host/appservice.bicep' = {
       ConnectionStrings__CatalogConnection: catalogConnectionReference
       ConnectionStrings__IdentityConnection: identityConnectionReference
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
-      ServiceBusConnection__fullyQualifiedNamespace: '${orderReservationsNamespace.name}.servicebus.windows.net'
+      ServiceBusConnection: orderReservationsSendPolicy.listKeys().primaryConnectionString
       OrderReservationsQueue: orderReservationsQueueName
     }
   }
@@ -636,8 +646,8 @@ resource web1StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
           value: identityConnectionReference
         }
         {
-          name: 'ServiceBusConnection__fullyQualifiedNamespace'
-          value: '${orderReservationsNamespace.name}.servicebus.windows.net'
+          name: 'ServiceBusConnection'
+          value: orderReservationsSendPolicy.listKeys().primaryConnectionString
         }
         {
           name: 'OrderReservationsQueue'
@@ -690,8 +700,8 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
           value: identityConnectionReference
         }
         {
-          name: 'ServiceBusConnection__fullyQualifiedNamespace'
-          value: '${orderReservationsNamespace.name}.servicebus.windows.net'
+          name: 'ServiceBusConnection'
+          value: orderReservationsSendPolicy.listKeys().primaryConnectionString
         }
         {
           name: 'OrderReservationsQueue'
@@ -724,7 +734,7 @@ module web2 './core/host/appservice.bicep' = {
       ConnectionStrings__CatalogConnection: catalogConnectionReference
       ConnectionStrings__IdentityConnection: identityConnectionReference
       OrderItemsReserver__Url: '${orderItemsReserver.outputs.uri}/api/OrderRequest'
-      ServiceBusConnection__fullyQualifiedNamespace: '${orderReservationsNamespace.name}.servicebus.windows.net'
+      ServiceBusConnection: orderReservationsSendPolicy.listKeys().primaryConnectionString
       OrderReservationsQueue: orderReservationsQueueName
     }
   }
