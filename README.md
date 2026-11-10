@@ -90,6 +90,57 @@ Before running the **1 Provision Infrastructure** workflow, create a GitHub Acti
 
 Also create a separate repository secret named `SQL_APP_PASSWORD` for the application database user `eshop_app`. 
 
+### Configure order failure emails with Gmail
+
+Email setup uses an existing, manually authorized Gmail API connection:
+
+1. For a fresh environment, run provisioning with **Gmail connection name** empty
+   and **Enable order failure notifications** unchecked. This creates the real
+   order-failure Logic App disabled, with its SAS-authorized Service Bus connection
+   and a Gmail setup placeholder. Email and message-completion actions are omitted
+   until an authorized Gmail connection is supplied. Do not enable or run this
+   setup workflow manually.
+2. Enable the Gmail API in your Google OAuth web application. Configure
+   `https://global.consent.azure-apim.net/redirect/gmail` as an authorized redirect
+   URI (use the exact callback shown by Google if it differs), and add your sending
+   account as a test user while the Google app is in Testing.
+3. Create and authorize a Gmail API connection in Azure Portal using **Bring your
+   own application**. Use the same resource group and primary location as provisioning.
+   Open the provisioned `logic-order-failure-<environment-name>` Logic App's Designer
+   and add a Gmail **Send email** action to create the connection. Keep the workflow
+   disabled. No temporary Logic App is required.
+4. Rerun provisioning with the connection's **resource name**, not its display name
+   (for example, `gmail`). Leave notifications disabled until the Gmail and Service
+   Bus connections are confirmed connected. Then rerun with a recipient and
+   notifications enabled. Provisioning replaces the setup workflow and any manually
+   added action with the complete email and message-completion workflow.
+
+Bicep references the Gmail connection without modifying its credentials or authorization.
+Personal Gmail accounts require **Bring your own application** authentication with
+Service Bus. Google OAuth apps in Testing can require reauthorization after seven days.
+The workflow no longer requires `GMAIL_CLIENT_ID` or `GMAIL_CLIENT_SECRET` repository
+secrets. Enter these credentials only in the Azure connection authorization form;
+never commit the downloaded credentials.
+
+Both Web apps and their staging slots send order reservations using the Send-only
+`order-reservations-send` SAS policy. Bicep supplies its connection string in the
+`ServiceBusConnection` app setting; do not copy it into source control or logs.
+For local Web execution, configure the same setting through user secrets.
+
+The OrderDetailsReserver Function receives order reservations using the Listen-only
+`order-reservations-listen` SAS policy. Bicep supplies its connection string in the
+Function's `ServiceBusConnection` app setting.
+
+The Logic App's Service Bus API connection also uses the Listen-only
+`order-reservations-listen` SAS policy. Bicep supplies its connection string directly
+to the connector; no manual Service Bus authorization is required.
+Service Bus role assignments are not needed for SAS authentication. Leave
+`assignServiceBusRoles = false`, especially where role assignments are prohibited.
+
+Clearing the Gmail connection-name input on a subsequent provisioning run disables
+the order-failure workflow and restores its setup placeholder. Incremental deployment
+does not delete older Outlook/Gmail connection resources.
+
 ## Running the sample using Azd template
 
 The store's home page should look like this:

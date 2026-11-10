@@ -1,4 +1,5 @@
 ﻿using Mediator;
+using Azure.Messaging.ServiceBus;
 using Microsoft.eShopWeb.Web.Interfaces;
 using Microsoft.eShopWeb.Web.Services;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
@@ -14,10 +15,30 @@ public static class ConfigureWebServices
         services.AddScoped<IBasketViewModelService, BasketViewModelService>();
         services.AddScoped<CatalogViewModelService>();
         services.AddScoped<ICatalogItemViewModelService, CatalogItemViewModelService>();
+        services.AddScoped<IOrderReservationSender, OrderReservationSender>();
         services.Configure<CatalogSettings>(configuration);
         services.AddScoped<ICatalogViewModelService, CachedCatalogViewModelService>();
         services.AddHttpClient<IOrderRequestSender, OrderRequestSender>();
-        
+        services.AddSingleton<ServiceBusClient>(_ =>
+        {
+            var connectionString =
+                configuration["ServiceBusConnection"]
+                ?? throw new InvalidOperationException(
+                    "ServiceBusConnection configuration is missing.");
+
+            return new ServiceBusClient(connectionString);
+        });
+        services.AddSingleton<ServiceBusSender>(serviceProvider =>
+        {
+            var queueName = configuration["OrderReservationsQueue"]
+                ?? throw new InvalidOperationException(
+                    "OrderReservationsQueue configuration is missing.");
+
+            return serviceProvider
+                .GetRequiredService<ServiceBusClient>()
+                .CreateSender(queueName);
+        });
+
         return services;
     }
 }

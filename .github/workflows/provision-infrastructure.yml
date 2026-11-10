@@ -22,6 +22,21 @@ on:
         required: true
         default: 'eshop'
         type: string
+      gmail_connection_name:
+        description: 'Existing authorized Gmail API connection resource name (empty creates disabled setup workflow)'
+        required: false
+        default: ''
+        type: string
+      order_notification_recipient:
+        description: 'Order failure notification email (can be set later)'
+        required: false
+        default: ''
+        type: string
+      enable_order_failure_notifications:
+        description: 'Enable only after Gmail is authorized and a recipient is configured'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   provision:
@@ -44,10 +59,13 @@ jobs:
         env:
           SQL_ADMIN_PASSWORD: ${{ secrets.SQL_ADMIN_PASSWORD }}
           SQL_APP_PASSWORD: ${{ secrets.SQL_APP_PASSWORD }}
+          GMAIL_CONNECTION_NAME: ${{ inputs.gmail_connection_name }}
           RESOURCE_GROUP: ${{ inputs.resource_group }}
           ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           LOCATION: ${{ inputs.location }}
           LOCATION2: ${{ inputs.location2 }}
+          ORDER_NOTIFICATION_RECIPIENT: ${{ inputs.order_notification_recipient }}
+          ENABLE_ORDER_FAILURE_NOTIFICATIONS: ${{ inputs.enable_order_failure_notifications }}
         run: |
           set -euo pipefail
           if [[ -z "$SQL_ADMIN_PASSWORD" ]]; then
@@ -56,6 +74,16 @@ jobs:
           fi
           if [[ -z "$SQL_APP_PASSWORD" ]]; then
             echo "::error::The SQL_APP_PASSWORD repository secret is required."
+            exit 1
+          fi
+          if [[ "$ENABLE_ORDER_FAILURE_NOTIFICATIONS" == "true" &&
+                -z "${GMAIL_CONNECTION_NAME//[[:space:]]/}" ]]; then
+            echo "::error::An existing authorized Gmail connection name is required when order failure notifications are enabled."
+            exit 1
+          fi
+          if [[ "$ENABLE_ORDER_FAILURE_NOTIFICATIONS" == "true" &&
+                -z "${ORDER_NOTIFICATION_RECIPIENT//[[:space:]]/}" ]]; then
+            echo "::error::A recipient is required when order failure notifications are enabled."
             exit 1
           fi
 
@@ -81,6 +109,9 @@ jobs:
               sqlAppPassword="$SQL_APP_PASSWORD" \
               sqlEntraAdminName="$adminName" \
               sqlEntraAdminObjectId="$adminObjectId" \
+              gmailConnectionName="$GMAIL_CONNECTION_NAME" \
+              orderNotificationRecipient="$ORDER_NOTIFICATION_RECIPIENT" \
+              enableOrderFailureNotifications="$ENABLE_ORDER_FAILURE_NOTIFICATIONS" \
             --output none; then
             echo "Azure deployment command succeeded."
           else

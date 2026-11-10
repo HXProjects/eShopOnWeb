@@ -42,6 +42,7 @@ jobs:
           echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
           echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
           echo "function_name=app-oir-${TOKEN}" >> $GITHUB_OUTPUT
+          echo "order_details_function_name=app-odr-${TOKEN}" >> $GITHUB_OUTPUT
 
       - name: Build and publish Web
         run: |
@@ -60,6 +61,12 @@ jobs:
           dotnet publish src/OrderItemsReserver/OrderItemsReserver.csproj \
             -c Release \
             -o publish/function
+
+      - name: Build and publish OrderDetailsReserver
+        run: |
+          dotnet publish src/OrderDetailsReserver/OrderDetailsReserver.csproj \
+            -c Release \
+            -o publish/order-details-function
 
       - name: Initialize SQL databases
         uses: ./.github/actions/initialize-databases
@@ -102,6 +109,14 @@ jobs:
             --resource-group ${{ inputs.resource_group }} \
             --name ${{ steps.names.outputs.function_name }} \
             --src function.zip
+
+      - name: Deploy OrderDetailsReserver
+        run: |
+          (cd publish/order-details-function && zip -r ../../order-details-function.zip .)
+          az functionapp deployment source config-zip \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.order_details_function_name }} \
+            --src order-details-function.zip
 
       - name: Configure Web staging slots for OrderItemsReserver
         env:
