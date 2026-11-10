@@ -1,0 +1,10 @@
+name: Container Lab
+
+on:
+  workflow_dispatch:
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Select branch 07_container to run the container deployment workflow."
