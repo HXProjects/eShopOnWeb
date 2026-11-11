@@ -135,7 +135,7 @@ jobs:
           environment-name: ${{ inputs.environment_name }}
           sql-app-password: ${{ secrets.SQL_APP_PASSWORD }}
 
-      - name: Build and deploy existing Functions
+      - name: Build and submit existing Function deployments
         if: inputs.action == 'deploy'
         env:
           ORDER_ITEMS_FUNCTION: ${{ steps.lab.outputs.order_items_function_name }}
@@ -149,8 +149,19 @@ jobs:
             archive="$RUNNER_TEMP/$project.zip"
             dotnet publish "src/$project/$project.csproj" -c Release -o "$output"
             (cd "$output" && zip -r "$archive" .)
-            az functionapp deployment source config-zip --resource-group "$RESOURCE_GROUP" \
-              --name "$app" --src "$archive" --output none
+            bash .github/scripts/function-zip-deployment.sh submit "$app" "$archive"
+          done
+
+      - name: Verify existing Function deployments
+        if: inputs.action == 'deploy'
+        timeout-minutes: 30
+        env:
+          ORDER_ITEMS_FUNCTION: ${{ steps.lab.outputs.order_items_function_name }}
+          ORDER_DETAILS_FUNCTION: ${{ steps.lab.outputs.order_details_function_name }}
+        run: |
+          set -euo pipefail
+          for app in "$ORDER_ITEMS_FUNCTION" "$ORDER_DETAILS_FUNCTION"; do
+            bash .github/scripts/function-zip-deployment.sh verify "$app"
           done
 
       - name: Read backend settings for the container apps

@@ -75,8 +75,17 @@ The deployment:
 1. Verifies that the provisioning outputs identify the container architecture.
 2. Applies SQL initialization again, so application schema changes are deployed
    once by the pipeline rather than racing at Web/API startup.
-3. Publishes/deploys both existing Function projects normally. Their code,
-   authentication, and order-processing behavior are unchanged.
+3. Builds both existing Function projects and submits their ZIPs asynchronously
+   to Kudu. A separate **Verify existing Function deployments** step polls each
+   returned status URL, matches the unique GitHub run/attempt message, and tracks
+   that deployment ID until success before reading Function keys or deploying
+   the container apps. An older successful deployment cannot satisfy this check.
+   Pending deployments and temporary HTTP 404/429/502/503/504
+   status-check responses are retried up to 30 checks per Function; failed
+   deployments, unconfirmed uploads (including HTTP 502), and verification
+   exhaustion fail the workflow explicitly. This verifies package deployment,
+   not runtime health or order processing. Function code, authentication, and
+   order-processing behavior are unchanged.
 4. Reads the provisioned Key Vault references, Send-only Service Bus connection,
    and deployed Function URL/key into a temporary secure parameter file outside
    the Docker build context. Secrets are not committed or placed in job outputs.
