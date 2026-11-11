@@ -1,0 +1,344 @@
+name: Container Lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Prepare first, then deploy with automatic admin URLs. Publish-images tests ACR-triggered updates.'
+        required: true
+        type: choice
+        options:
+          - prepare
+          - deploy
+          - publish-images
+        default: prepare
+      resource_group:
+        description: 'Separate container-lab resource group (created by prepare)'
+        required: true
+        type: string
+      environment_name:
+        description: 'Lab suffix: 1-20 lowercase letters, digits or hyphens'
+        required: true
+        default: containers
+        type: string
+      location:
+        description: 'Region for the new registry and Linux B1 plan'
+        required: true
+        default: eastus
+        type: string
+      backend_resource_group:
+        description: 'Existing resource group with initialized SQL, Service Bus and deployed Functions'
+        required: true
+        type: string
+      backend_environment_name:
+        description: 'Environment name used by the existing provisioning pipeline'
+        required: true
+        default: eshop
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-lab-${{ inputs.resource_group }}
+  cancel-in-progress: false
+
+jobs:
+  container-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      LAB_ACTION: ${{ inputs.action }}
+      RESOURCE_GROUP: ${{ inputs.resource_group }}
+      ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+      LOCATION: ${{ inputs.location }}
+      BACKEND_RESOURCE_GROUP: ${{ inputs.backend_resource_group }}
+      BACKEND_ENVIRONMENT_NAME: ${{ inputs.backend_environment_name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate targets
+        run: |
+          set -euo pipefail
+          if [[ ! "$ENVIRONMENT_NAME" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ||
+                ! "$BACKEND_ENVIRONMENT_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,39}$ ]]; then
+            echo "::error::Invalid lab or backend environment name."
+            exit 1
+          fi
+          if [[ -z "$RESOURCE_GROUP" || -z "$BACKEND_RESOURCE_GROUP" ||
+                "${RESOURCE_GROUP,,}" == "${BACKEND_RESOURCE_GROUP,,}" ]]; then
+            echo "::error::Use a separate, nonempty resource group for the container lab."
+            exit 1
+          fi
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Prepare registry
+        if: inputs.action == 'prepare'
+        run: |
+          set -euo pipefail
+          az group show --name "$BACKEND_RESOURCE_GROUP" --output none
+          az group create --name "$RESOURCE_GROUP" --location "$LOCATION" \
+            --tags purpose=eshop-container-lab --output none
+          az deployment group create \
+            --name container-lab-registry \
+            --resource-group "$RESOURCE_GROUP" \
+            --template-file infra/containers/main.bicep \
+            --parameters environmentName="$ENVIRONMENT_NAME" location="$LOCATION" \
+              backendResourceGroup="$BACKEND_RESOURCE_GROUP" deployApps=false \
+            --output none
+
+      - name: Read prepared deployment
+        id: lab
+        run: |
+          set -euo pipefail
+          outputs=$(az deployment group show \
+            --resource-group "$RESOURCE_GROUP" --name container-lab-registry \
+            --query properties.outputs --output json)
+          outputs=$(jq 'with_entries(.key |= ascii_downcase)' <<< "$outputs")
+          jq -e --arg env "$ENVIRONMENT_NAME" --arg location "$LOCATION" \
+            '.labenvironment.value == $env and .lablocation.value == $location' \
+            <<< "$outputs" > /dev/null
+          for key in registryName loginServer webName apiName webUrl apiUrl sqlFirewallRulePrefix; do
+            value=$(jq -er --arg key "$key" '.[$key | ascii_downcase].value | strings | select(length > 0)' <<< "$outputs")
+            echo "$key=$value" >> "$GITHUB_OUTPUT"
+          done
+          {
+            echo "## Container lab: $LAB_ACTION"
+            echo "- Registry: $(jq -r '.loginserver.value' <<< "$outputs")"
+            echo "- Web: $(jq -r '.weburl.value' <<< "$outputs")"
+            echo "- API: $(jq -r '.apiurl.value' <<< "$outputs")"
+            echo "- SQL firewall rule prefix: $(jq -r '.sqlfirewallruleprefix.value' <<< "$outputs")"
+            echo
+            echo "Prepare creates only the billable ACR Basic registry. Deploy adds a billable Linux B1 plan and two apps."
+            echo "Deploy and publish-images automatically configure the Blazor admin URLs before building."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate admin Production URLs
+        if: inputs.action != 'prepare'
+        env:
+          WEB_URL: ${{ steps.lab.outputs.webUrl }}
+          API_URL: ${{ steps.lab.outputs.apiUrl }}
+        run: |
+          set -euo pipefail
+          file=src/BlazorAdmin/wwwroot/appsettings.Production.json
+          jq -n --arg web "$WEB_URL/" --arg api "$API_URL/api/" \
+            '{baseUrls: {apiBase: $api, webBase: $web}}' > "$file"
+
+      - name: Check existing apps before publishing updates
+        if: inputs.action == 'publish-images'
+        env:
+          REGISTRY: ${{ steps.lab.outputs.registryName }}
+          LOGIN_SERVER: ${{ steps.lab.outputs.loginServer }}
+          WEB_NAME: ${{ steps.lab.outputs.webName }}
+          API_NAME: ${{ steps.lab.outputs.apiName }}
+        run: |
+          set -euo pipefail
+          for pair in "$WEB_NAME:eshopwebmvc" "$API_NAME:eshoppublicapi"; do
+            app=${pair%%:*}
+            repository=${pair#*:}
+            image=$(az webapp config show --resource-group "$RESOURCE_GROUP" \
+              --name "$app" --query linuxFxVersion --output tsv)
+            if [[ "$image" != "DOCKER|$LOGIN_SERVER/$repository:lab" ]]; then
+              echo "::error::$app must first be deployed with this lab's tracked image."
+              exit 1
+            fi
+            az acr webhook show --registry "$REGISTRY" --name "$repository" \
+              --query '{scope:scope,status:status}' --output json \
+              | jq -e --arg scope "$repository:lab" \
+                '.scope == $scope and .status == "enabled"' > /dev/null
+          done
+
+      - name: Read existing backend configuration
+        if: inputs.action == 'deploy'
+        env:
+          SQL_APP_PASSWORD: ${{ secrets.SQL_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$SQL_APP_PASSWORD" ]]; then
+            echo "::error::SQL_APP_PASSWORD must match the existing eshop_app database user's password."
+            exit 1
+          fi
+          outputs=$(az deployment group show --resource-group "$BACKEND_RESOURCE_GROUP" \
+            --name "eshop-${BACKEND_ENVIRONMENT_NAME,,}" --query properties.outputs --output json)
+          outputs=$(jq 'with_entries(.key |= ascii_upcase)' <<< "$outputs")
+          sqlServer=$(jq -er '.SQL_SERVER_NAME.value | strings | select(length > 0)' <<< "$outputs")
+          sqlFqdn=$(jq -er '.SQL_SERVER_FQDN.value | strings | select(length > 0)' <<< "$outputs")
+          catalog=$(jq -er '.SQL_CATALOG_DATABASE.value | strings | select(length > 0)' <<< "$outputs")
+          identity=$(jq -er '.SQL_IDENTITY_DATABASE.value | strings | select(length > 0)' <<< "$outputs")
+          sourceUrl=$(jq -er '.WEB1_URL.value | strings | select(length > 0)' <<< "$outputs")
+          sourceHost=${sourceUrl#https://}
+          sourceWeb=${sourceHost%%.*}
+          settings=$(az webapp config appsettings list --resource-group "$BACKEND_RESOURCE_GROUP" \
+            --name "$sourceWeb" --output json)
+          serviceBus=$(jq -er '.[] | select(.name == "ServiceBusConnection") | .value | select(length > 0)' <<< "$settings")
+          queue=$(jq -er '.[] | select(.name == "OrderReservationsQueue") | .value | select(length > 0)' <<< "$settings")
+          functionName="app-oir-${BACKEND_ENVIRONMENT_NAME,,}"
+          functionHost=$(az functionapp show --resource-group "$BACKEND_RESOURCE_GROUP" \
+            --name "$functionName" --query defaultHostName --output tsv)
+          functionKey=$(az functionapp function keys list --resource-group "$BACKEND_RESOURCE_GROUP" \
+            --name "$functionName" --function-name OrderRequest --query default --output tsv)
+          if [[ -z "$functionHost" || -z "$functionKey" || "$functionKey" == "null" ||
+                "$serviceBus" == @Microsoft.KeyVault* ]]; then
+            echo "::error::Existing Functions must be deployed, and the source Web must have a usable Service Bus connection."
+            exit 1
+          fi
+          echo "::add-mask::$serviceBus"
+          echo "::add-mask::$functionKey"
+          jq -n --arg server "$sqlServer" --arg fqdn "$sqlFqdn" \
+            --arg catalog "$catalog" --arg identity "$identity" \
+            --arg password "$SQL_APP_PASSWORD" --arg bus "$serviceBus" --arg queue "$queue" \
+            --arg functionUrl "https://$functionHost/api/OrderRequest" --arg functionKey "$functionKey" '
+            def connection($database):
+              "Server=tcp:\($fqdn),1433;Database=\($database);User ID=eshop_app;Password=\"" +
+              ($password | gsub("\""; "\"\"")) +
+              "\";Encrypt=True;TrustServerCertificate=False;";
+            {
+              "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+              contentVersion: "1.0.0.0",
+              parameters: {
+                sqlServerName: {value: $server},
+                backendSettings: {value: {
+                  ConnectionStrings__CatalogConnection: connection($catalog),
+                  ConnectionStrings__IdentityConnection: connection($identity),
+                  ServiceBusConnection: $bus,
+                  OrderReservationsQueue: $queue,
+                  OrderItemsReserver__Url: $functionUrl,
+                  OrderItemsReserver__FunctionKey: $functionKey
+                }}
+              }
+            }' > "$RUNNER_TEMP/container-lab-parameters.json"
+
+      - name: Log in to the lab registry
+        id: registry-login
+        if: inputs.action != 'prepare'
+        env:
+          REGISTRY: ${{ steps.lab.outputs.registryName }}
+          LOGIN_SERVER: ${{ steps.lab.outputs.loginServer }}
+        run: |
+          set -euo pipefail
+          credentials=$(az acr credential show --name "$REGISTRY" --output json)
+          username=$(jq -er '.username' <<< "$credentials")
+          password=$(jq -er '.passwords[0].value' <<< "$credentials")
+          echo "::add-mask::$password"
+          printf '%s' "$password" | docker login "$LOGIN_SERVER" --username "$username" --password-stdin
+
+      - name: Build and push both images
+        if: inputs.action != 'prepare'
+        env:
+          LOGIN_SERVER: ${{ steps.lab.outputs.loginServer }}
+        run: |
+          set -euo pipefail
+          imageTag="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for pair in Web:eshopwebmvc PublicApi:eshoppublicapi; do
+            project=${pair%%:*}
+            repository=${pair#*:}
+            image="$LOGIN_SERVER/$repository"
+            docker build --pull --file "src/$project/Dockerfile" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$imageTag" \
+              --tag "$image:$imageTag" .
+            docker push "$image:$imageTag"
+            docker tag "$image:$imageTag" "$image:lab"
+            docker push "$image:lab"
+            echo "- Published \`$image:$imageTag\` and tracked tag \`lab\`." >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Deploy separate B1 container apps
+        if: inputs.action == 'deploy'
+        run: |
+          set -euo pipefail
+          az deployment group create \
+            --name container-lab-apps \
+            --resource-group "$RESOURCE_GROUP" \
+            --template-file infra/containers/main.bicep \
+            --parameters @"$RUNNER_TEMP/container-lab-parameters.json" \
+              environmentName="$ENVIRONMENT_NAME" location="$LOCATION" \
+              backendResourceGroup="$BACKEND_RESOURCE_GROUP" deployApps=true \
+            --output none
+
+      - name: Enable ACR-triggered deployment
+        if: inputs.action == 'deploy'
+        env:
+          REGISTRY: ${{ steps.lab.outputs.registryName }}
+          WEB_NAME: ${{ steps.lab.outputs.webName }}
+          API_NAME: ${{ steps.lab.outputs.apiName }}
+        run: |
+          set -euo pipefail
+          hooks=$(az acr webhook list --registry "$REGISTRY" --query '[].name' --output json)
+          for pair in "$WEB_NAME:eshopwebmvc" "$API_NAME:eshoppublicapi"; do
+            app=${pair%%:*}
+            repository=${pair#*:}
+            az webapp log config --resource-group "$RESOURCE_GROUP" --name "$app" \
+              --docker-container-logging filesystem --output none
+            hookUrl=$(az webapp deployment container config --resource-group "$RESOURCE_GROUP" \
+              --name "$app" --enable-cd true --query CI_CD_URL --output tsv)
+            if [[ -z "$hookUrl" || "$hookUrl" != https://* ]]; then
+              echo "::error::App Service did not return a valid deployment webhook URL for $app."
+              exit 1
+            fi
+            echo "::add-mask::$hookUrl"
+            if jq -e --arg name "$repository" 'index($name) != null' <<< "$hooks" > /dev/null; then
+              az acr webhook update --registry "$REGISTRY" --name "$repository" \
+                --uri "$hookUrl" --actions push --scope "$repository:lab" --status enabled --output none
+            else
+              az acr webhook create --registry "$REGISTRY" --name "$repository" \
+                --uri "$hookUrl" --actions push --scope "$repository:lab" --status enabled --output none
+            fi
+          done
+
+      - name: Smoke-test deployed apps
+        if: inputs.action == 'deploy'
+        env:
+          WEB_URL: ${{ steps.lab.outputs.webUrl }}
+          API_URL: ${{ steps.lab.outputs.apiUrl }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 15 --retry-delay 10 \
+            --retry-all-errors --max-time 60 "$WEB_URL/" --output "$RUNNER_TEMP/container-lab-home.html"
+          curl --fail --silent --show-error --retry 15 --retry-delay 10 \
+            --retry-all-errors --max-time 60 \
+            "$API_URL/api/catalog-items?PageIndex=0&PageSize=12" \
+            --output "$RUNNER_TEMP/container-lab-catalog.json"
+          jq -e '.catalogItems | type == "array" and length > 0' \
+            "$RUNNER_TEMP/container-lab-catalog.json" > /dev/null
+          curl --fail --silent --show-error "$WEB_URL/appsettings.Production.json" \
+            | jq -e --arg web "$WEB_URL/" --arg api "$API_URL/api/" \
+              '.baseUrls.webBase == $web and .baseUrls.apiBase == $api' > /dev/null
+          curl --fail --silent --show-error --dump-header "$RUNNER_TEMP/container-lab-cors.txt" \
+            --header "Origin: $WEB_URL" "$API_URL/api/catalog-items?PageIndex=0&PageSize=1" --output /dev/null
+          tr -d '\r' < "$RUNNER_TEMP/container-lab-cors.txt" \
+            | grep -Fxi "Access-Control-Allow-Origin: $WEB_URL"
+          echo "Home page, SQL-backed API catalog, served admin settings, and API CORS checks passed." >> "$GITHUB_STEP_SUMMARY"
+          echo "Still test basket, login, admin editing and checkout manually. See docs/container-lab.md." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain image-only verification
+        if: inputs.action == 'publish-images'
+        run: |
+          {
+            echo "Images pushed only. This action did not redeploy Bicep, change app settings, or restart App Service."
+            echo "Verify BOTH ACR webhook deliveries and BOTH running image digests in App Service container logs."
+            echo "A successful push alone does not prove automatic deployment. See docs/container-lab.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary credentials and responses
+        if: always()
+        env:
+          LOGIN_SERVER: ${{ steps.lab.outputs.loginServer }}
+          REGISTRY_LOGIN_OUTCOME: ${{ steps.registry-login.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$REGISTRY_LOGIN_OUTCOME" == success ]]; then
+            docker logout "$LOGIN_SERVER"
+          fi
+          rm -f -- "$RUNNER_TEMP/container-lab-parameters.json" \
+            "$RUNNER_TEMP/container-lab-home.html" "$RUNNER_TEMP/container-lab-catalog.json" \
+            "$RUNNER_TEMP/container-lab-cors.txt"
