@@ -8,17 +8,17 @@ on:
         required: true
         type: string
       location:
-        description: 'Primary region (Web #1)'
+        description: 'Primary region (databases and existing Function services)'
         required: true
         default: 'eastus'
         type: string
       location2:
-        description: 'Secondary region (Web #2 + PublicApi)'
+        description: 'Region for the B1 container plan, ACR and monitoring'
         required: true
         default: 'westus2'
         type: string
       environment_name:
-        description: 'Environment name (used for resource naming)'
+        description: 'Environment name: 1-20 lowercase letters, digits or hyphens'
         required: true
         default: 'eshop'
         type: string
@@ -68,6 +68,10 @@ jobs:
           ENABLE_ORDER_FAILURE_NOTIFICATIONS: ${{ inputs.enable_order_failure_notifications }}
         run: |
           set -euo pipefail
+          if [[ ! "$ENVIRONMENT_NAME" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]]; then
+            echo "::error::Use a 1-20 character lowercase environment name."
+            exit 1
+          fi
           if [[ -z "$SQL_ADMIN_PASSWORD" ]]; then
             echo "::error::The SQL_ADMIN_PASSWORD repository secret is required."
             exit 1
@@ -100,7 +104,7 @@ jobs:
           if az deployment group create \
             --name "eshop-${ENVIRONMENT_NAME,,}" \
             --resource-group "$RESOURCE_GROUP" \
-            --template-file infra/main.bicep \
+            --template-file infra/containers/environment.bicep \
             --parameters \
               environmentName="$ENVIRONMENT_NAME" \
               location="$LOCATION" \
@@ -160,3 +164,8 @@ jobs:
           resource-group: ${{ inputs.resource_group }}
           environment-name: ${{ inputs.environment_name }}
           sql-app-password: ${{ secrets.SQL_APP_PASSWORD }}
+
+      - name: Show container deployment next step
+        run: |
+          echo "Infrastructure and SQL initialization complete. Run 2 Deploy Applications on this branch with the same resource group and environment name." >> "$GITHUB_STEP_SUMMARY"
+          echo "Web and PublicApi will run as B1 containers without staging slots. No separate prepare or swap is required." >> "$GITHUB_STEP_SUMMARY"

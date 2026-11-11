@@ -2,7 +2,7 @@ targetScope = 'resourceGroup'
 
 @minLength(1)
 @maxLength(20)
-@description('Lowercase letters, digits, and hyphens. Use a separate resource group for this lab.')
+@description('Lowercase letters, digits, and hyphens. Must match the provisioned environment.')
 param environmentName string
 
 param location string = resourceGroup().location
@@ -10,11 +10,12 @@ param location string = resourceGroup().location
 @description('Prepare the registry first; deploy apps only after images and browser configuration are ready.')
 param deployApps bool = false
 
-param backendResourceGroup string
 param sqlServerName string = ''
+param keyVaultName string = ''
+param applicationInsightsName string = ''
 
 @secure()
-@description('Existing SQL connection strings and Web order-processing settings. Never commit this object.')
+@description('SQL Key Vault references and Web order-processing settings. Never commit this object.')
 param backendSettings object = {}
 
 var token = uniqueString(resourceGroup().id, environmentName)
@@ -24,6 +25,7 @@ var apiName = 'api-${environmentName}-${token}'
 var webUrl = 'https://${webName}.azurewebsites.net'
 var apiUrl = 'https://${apiName}.azurewebsites.net'
 var tags = {
+  'azd-env-name': environmentName
   environment: environmentName
   purpose: 'eshop-container-lab'
 }
@@ -41,7 +43,7 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   }
 }
 
-resource plan 'Microsoft.Web/serverfarms@2022-03-01' = if (deployApps) {
+resource plan 'Microsoft.Web/serverfarms@2022-03-01' = {
   name: 'plan-${environmentName}-${token}'
   location: location
   tags: tags
@@ -88,6 +90,15 @@ var commonSettings = {
   Logging__LogLevel__Default: 'Information'
   Logging__LogLevel__Microsoft: 'Warning'
   'Logging__LogLevel__Microsoft.Hosting.Lifetime': 'Information'
+  APPLICATIONINSIGHTS_CONNECTION_STRING: deployApps ? applicationInsights.properties.ConnectionString : ''
+}
+
+resource applicationInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: applicationInsightsName
+}
+
+resource databaseKeyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
+  name: keyVaultName
 }
 
 resource apps 'Microsoft.Web/sites@2022-03-01' = [
@@ -96,8 +107,11 @@ resource apps 'Microsoft.Web/sites@2022-03-01' = [
     location: location
     tags: tags
     kind: 'app,linux,container'
+    identity: {
+      type: 'SystemAssigned'
+    }
     properties: {
-      serverFarmId: plan!.id
+      serverFarmId: plan.id
       httpsOnly: true
       siteConfig: {
         linuxFxVersion: 'DOCKER|${registry.properties.loginServer}/${app.repository}:lab'
@@ -128,6 +142,24 @@ resource apps 'Microsoft.Web/sites@2022-03-01' = [
     }
   }
 ]
+
+resource databaseKeyVaultAccessPolicies 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = if (deployApps) {
+  parent: databaseKeyVault
+  name: 'add'
+  properties: {
+    accessPolicies: [
+      for (app, index) in applications: {
+        tenantId: tenant().tenantId
+        objectId: apps[index]!.identity.principalId
+        permissions: {
+          secrets: [
+            'get'
+          ]
+        }
+      }
+    ]
+  }
+}
 
 resource scmPublishing 'Microsoft.Web/sites/basicPublishingCredentialsPolicies@2022-03-01' = [
   for (app, index) in applications: if (deployApps) {
@@ -166,7 +198,6 @@ resource containerLogs 'Microsoft.Web/sites/config@2022-03-01' = [
 
 module sqlFirewall './sql-firewall.bicep' = if (deployApps) {
   name: 'container-lab-sql-${token}'
-  scope: resourceGroup(backendResourceGroup)
   params: {
     serverName: sqlServerName
     rulePrefix: 'container-${token}'

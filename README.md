@@ -90,6 +90,18 @@ Before running the **1 Provision Infrastructure** workflow, create a GitHub Acti
 
 Also create a separate repository secret named `SQL_APP_PASSWORD` for the application database user `eshop_app`. 
 
+### Container deployment on this branch
+
+For a clean sandbox, run **1 Provision Infrastructure**, then **2 Deploy Applications**
+on this branch, using the same assigned resource group and environment name.
+Provisioning uses `infra/containers/environment.bicep`: existing backend services
+and Function identity behavior are retained, but Web and PublicApi run as two
+containers on one Linux B1 plan, with ACR instead of ZIP deployment and staging slots.
+No separate `prepare` or staging swap is required. After testing, use **Container Lab**
+with `publish-images` to verify ACR-triggered updates.
+See [the container deployment guide](docs/container-lab.md) for inputs, costs,
+permissions, testing, and cleanup.
+
 ### Configure order failure emails with Gmail
 
 Email setup uses an existing, manually authorized Gmail API connection:
@@ -122,7 +134,7 @@ The workflow no longer requires `GMAIL_CLIENT_ID` or `GMAIL_CLIENT_SECRET` repos
 secrets. Enter these credentials only in the Azure connection authorization form;
 never commit the downloaded credentials.
 
-Both Web apps and their staging slots send order reservations using the Send-only
+The Web container sends order reservations using the Send-only
 `order-reservations-send` SAS policy. Bicep supplies its connection string in the
 `ServiceBusConnection` app setting; do not copy it into source control or logs.
 For local Web execution, configure the same setting through user secrets.

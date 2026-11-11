@@ -24,6 +24,20 @@ jobs:
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
+      - name: Reject swaps for the container architecture
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+        run: |
+          set -euo pipefail
+          outputs=$(az deployment group show --resource-group "$RESOURCE_GROUP" \
+            --name "eshop-${ENVIRONMENT_NAME,,}" --query properties.outputs --output json)
+          model=$(jq -r 'with_entries(.key |= ascii_upcase) | .DEPLOYMENT_MODEL.value // ""' <<< "$outputs")
+          if [[ "$model" == containers ]]; then
+            echo "::error::B1 container apps have no staging slots. Use 2 Deploy Applications, test directly, and publish-images for image updates."
+            exit 1
+          fi
+
       - name: Resolve app names
         id: names
         run: |

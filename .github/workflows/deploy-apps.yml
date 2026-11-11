@@ -4,174 +4,23 @@ on:
   workflow_dispatch:
     inputs:
       resource_group:
-        description: 'Resource Group name'
+        description: 'Assigned resource group used by provisioning'
         required: true
         type: string
       environment_name:
-        description: 'Environment name'
+        description: 'Environment name used by provisioning'
         required: true
-        default: 'eshop'
+        default: eshop
         type: string
 
+permissions:
+  contents: read
+
 jobs:
-  deploy-staging:
-    runs-on: ubuntu-latest
-    concurrency:
-      group: sql-${{ inputs.resource_group }}-${{ inputs.environment_name }}
-      cancel-in-progress: false
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Azure login
-        uses: azure/login@v2
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      - name: Resolve app names
-        id: names
-        run: |
-          # Must match resourceToken in infra/main.bicep
-          TOKEN=$(echo "${{ inputs.environment_name }}" | tr '[:upper:]' '[:lower:]')
-          echo "web1_name=app-web1-${TOKEN}" >> $GITHUB_OUTPUT
-          echo "web2_name=app-web2-${TOKEN}" >> $GITHUB_OUTPUT
-          echo "api_name=app-api-${TOKEN}" >> $GITHUB_OUTPUT
-          echo "function_name=app-oir-${TOKEN}" >> $GITHUB_OUTPUT
-          echo "order_details_function_name=app-odr-${TOKEN}" >> $GITHUB_OUTPUT
-
-      - name: Build and publish Web
-        run: |
-          dotnet publish src/Web/Web.csproj \
-            -c Release \
-            -o publish/web
-
-      - name: Build and publish PublicApi
-        run: |
-          dotnet publish src/PublicApi/PublicApi.csproj \
-            -c Release \
-            -o publish/api
-
-      - name: Build and publish OrderItemsReserver
-        run: |
-          dotnet publish src/OrderItemsReserver/OrderItemsReserver.csproj \
-            -c Release \
-            -o publish/function
-
-      - name: Build and publish OrderDetailsReserver
-        run: |
-          dotnet publish src/OrderDetailsReserver/OrderDetailsReserver.csproj \
-            -c Release \
-            -o publish/order-details-function
-
-      - name: Initialize SQL databases
-        uses: ./.github/actions/initialize-databases
-        with:
-          resource-group: ${{ inputs.resource_group }}
-          environment-name: ${{ inputs.environment_name }}
-          sql-app-password: ${{ secrets.SQL_APP_PASSWORD }}
-
-      - name: Deploy Web to staging slots
-        run: |
-          (cd publish/web && zip -r ../../web.zip .)
-          az webapp deploy \
-            --resource-group ${{ inputs.resource_group }} \
-            --name ${{ steps.names.outputs.web1_name }} \
-            --slot staging \
-            --src-path web.zip \
-            --type zip
-          az webapp deploy \
-            --resource-group ${{ inputs.resource_group }} \
-            --name ${{ steps.names.outputs.web2_name }} \
-            --slot staging \
-            --src-path web.zip \
-            --type zip
-
-      - name: Deploy PublicApi to staging slot
-        run: |
-          (cd publish/api && zip -r ../../api.zip .)
-          az webapp deploy \
-            --resource-group ${{ inputs.resource_group }} \
-            --name ${{ steps.names.outputs.api_name }} \
-            --slot staging \
-            --src-path api.zip \
-            --type zip \
-            --async true
-
-      - name: Deploy OrderItemsReserver
-        run: |
-          (cd publish/function && zip -r ../../function.zip .)
-          az functionapp deployment source config-zip \
-            --resource-group ${{ inputs.resource_group }} \
-            --name ${{ steps.names.outputs.function_name }} \
-            --src function.zip
-
-      - name: Deploy OrderDetailsReserver
-        run: |
-          (cd publish/order-details-function && zip -r ../../order-details-function.zip .)
-          az functionapp deployment source config-zip \
-            --resource-group ${{ inputs.resource_group }} \
-            --name ${{ steps.names.outputs.order_details_function_name }} \
-            --src order-details-function.zip
-
-      - name: Configure Web staging slots for OrderItemsReserver
-        env:
-          RESOURCE_GROUP: ${{ inputs.resource_group }}
-          FUNCTION_APP_NAME: ${{ steps.names.outputs.function_name }}
-          WEB1_APP_NAME: ${{ steps.names.outputs.web1_name }}
-          WEB2_APP_NAME: ${{ steps.names.outputs.web2_name }}
-        run: |
-          FUNCTION_HOST=$(az functionapp show \
-            --resource-group "$RESOURCE_GROUP" \
-            --name "$FUNCTION_APP_NAME" \
-            --query defaultHostName \
-            --output tsv)
-          FUNCTION_KEY=$(az functionapp function keys list \
-            --resource-group "$RESOURCE_GROUP" \
-            --name "$FUNCTION_APP_NAME" \
-            --function-name OrderRequest \
-            --query default \
-            --output tsv)
-
-          if [ -z "$FUNCTION_HOST" ] || [ -z "$FUNCTION_KEY" ]; then
-            echo "Unable to retrieve the deployed Function host or key."
-            exit 1
-          fi
-
-          echo "::add-mask::$FUNCTION_KEY"
-          FUNCTION_URL="https://${FUNCTION_HOST}/api/OrderRequest"
-          for WEB_APP_NAME in "$WEB1_APP_NAME" "$WEB2_APP_NAME"; do
-            az webapp config appsettings set \
-              --resource-group "$RESOURCE_GROUP" \
-              --name "$WEB_APP_NAME" \
-              --slot staging \
-              --settings \
-                "OrderItemsReserver__Url=$FUNCTION_URL" \
-                "OrderItemsReserver__FunctionKey=$FUNCTION_KEY" \
-              --output none
-          done
-
-      - name: Verify staging SQL-backed catalog
-        env:
-          RESOURCE_GROUP: ${{ inputs.resource_group }}
-          WEB1_NAME: ${{ steps.names.outputs.web1_name }}
-          WEB2_NAME: ${{ steps.names.outputs.web2_name }}
-          API_NAME: ${{ steps.names.outputs.api_name }}
-        run: |
-          set -euo pipefail
-          for app in "$WEB1_NAME" "$WEB2_NAME" "$API_NAME"; do
-            host=$(az webapp show --resource-group "$RESOURCE_GROUP" --name "$app" --slot staging \
-              --query defaultHostName --output tsv)
-            path="/"
-            if [[ "$app" == "$API_NAME" ]]; then path="/api/catalog-items?PageIndex=0&PageSize=12"; fi
-            response=$(curl --fail --silent --show-error --retry 12 --retry-delay 10 \
-              --retry-all-errors --max-time 60 "https://${host}${path}")
-            if ! grep -Fq '.NET Bot Black Sweatshirt' <<< "$response"; then
-              echo "::error::The SQL-backed catalog was not returned by $app staging."
-              exit 1
-            fi
-          done
+  deploy-containers:
+    uses: ./.github/workflows/container-lab.yml
+    with:
+      action: deploy
+      resource_group: ${{ inputs.resource_group }}
+      environment_name: ${{ inputs.environment_name }}
+    secrets: inherit

@@ -56,7 +56,8 @@ jobs:
             microsoft.insights/autoscalesettings \
             microsoft.web/sites/slots \
             microsoft.web/sites \
-            microsoft.web/serverfarms
+            microsoft.web/serverfarms \
+            microsoft.containerregistry/registries
           do
             IDS=$(echo "$TAGGED_RESOURCES" | awk -v type="$TYPE" 'tolower($1) == type { print $2 }')
             if [ -n "$IDS" ]; then
