@@ -87,14 +87,24 @@ jobs:
 
       - name: Build and deploy PublicApi container to staging slot
         run: |
-          (cd publish/api && zip -r ../../api.zip .)
-          az webapp deploy \
+          ACR_NAME=$(az acr list -g ${{ inputs.resource_group }} --query "[0].name" -o tsv)
+          ACR_SERVER=$(az acr show -n $ACR_NAME --query loginServer -o tsv)
+          IMAGE=$ACR_SERVER/eshoppublicapi
+
+          az acr login --name $ACR_NAME
+          docker build -f src/PublicApi/Dockerfile -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest
+
+          az webapp config container set \
             --resource-group ${{ inputs.resource_group }} \
             --name ${{ steps.names.outputs.api_name }} \
             --slot staging \
-            --src-path api.zip \
-            --type zip \
-            --async true
+            --container-image-name $IMAGE:${{ github.sha }}
+          az webapp restart \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ steps.names.outputs.api_name }} \
+            --slot staging
 
       - name: Deploy OrderItemsReserver
         run: |
