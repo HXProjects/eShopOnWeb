@@ -4,15 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       resource_group:
-        description: 'Resource Group name'
-        required: true
-        type: string
-      environment_name:
-        description: 'Environment name to remove (matches azd-env-name tag)'
+        description: 'Resource Group to empty (the group itself is kept)'
         required: true
         type: string
       confirm:
-        description: 'Type the environment name again to confirm deletion'
+        description: 'Type the Resource Group name again to confirm deletion of ALL its resources'
         required: true
         type: string
 
@@ -21,9 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Validate confirmation
-        if: ${{ inputs.confirm != inputs.environment_name }}
+        if: ${{ inputs.confirm != inputs.resource_group }}
         run: |
-          echo "Confirmation does not match environment_name. Aborting."
+          echo "Confirmation does not match resource_group. Aborting."
           exit 1
 
       - name: Azure login
@@ -34,43 +30,86 @@ jobs:
       - name: List resources to delete
         env:
           RG: ${{ inputs.resource_group }}
-          ENV_NAME: ${{ inputs.environment_name }}
         run: |
-          az resource list \
-            --resource-group "$RG" \
-            --query "[?tags.\"azd-env-name\"=='${ENV_NAME}'].{name:name, type:type}" -o table
+          az resource list --resource-group "$RG" --query "[].{name:name, type:type, location:location}" -o table
+
+      - name: Record Key Vaults for purge
+        id: vaults
+        env:
+          RG: ${{ inputs.resource_group }}
+        run: |
+          set -euo pipefail
+          VAULT_NAMES=$(az keyvault list --resource-group "$RG" --query "[].name" -o tsv | tr '\n' ' ')
+          echo "names=$VAULT_NAMES" >> "$GITHUB_OUTPUT"
+          echo "Key Vaults to purge after deletion: ${VAULT_NAMES:-none}"
 
       - name: Delete resources in dependency order
         env:
           RG: ${{ inputs.resource_group }}
-          ENV_NAME: ${{ inputs.environment_name }}
         run: |
-          set -euo pipefail
-          TAGGED_RESOURCES=$(az resource list \
-            --resource-group "$RG" \
-            --query "[?tags.\"azd-env-name\"=='${ENV_NAME}'].[type, id]" -o tsv)
+          set -uo pipefail
 
-          # Dependents first: plans can't be deleted while sites or autoscale reference them
-          for TYPE in \
-            microsoft.network/trafficmanagerprofiles \
-            microsoft.insights/autoscalesettings \
-            microsoft.web/sites/slots \
-            microsoft.web/sites \
-            microsoft.web/serverfarms
-          do
-            IDS=$(echo "$TAGGED_RESOURCES" | awk -v type="$TYPE" 'tolower($1) == type { print $2 }')
-            if [ -n "$IDS" ]; then
-              echo "Deleting $TYPE:"
-              echo "$IDS"
-              az resource delete --ids $IDS
+          delete_resources_of_type() {
+            local resourceType="$1"
+            local resourceIds
+            resourceIds=$(az resource list --resource-group "$RG" \
+              --query "[?type=='${resourceType}'].id" -o tsv)
+            if [ -n "$resourceIds" ]; then
+              echo "Deleting ${resourceType}:"
+              echo "$resourceIds"
+              az resource delete --ids $resourceIds || echo "::warning::Some ${resourceType} resources failed to delete; retried in the sweep below."
             fi
+          }
+
+          for resourceType in \
+            Microsoft.Network/trafficmanagerprofiles \
+            microsoft.insights/autoscalesettings \
+            Microsoft.Web/sites/slots \
+            Microsoft.Web/sites \
+            Microsoft.Web/serverFarms \
+            Microsoft.Logic/workflows \
+            Microsoft.Web/connections
+          do
+            delete_resources_of_type "$resourceType"
           done
 
-      - name: Show remaining tagged resources
+          maximumSweepCount=5
+          for sweepNumber in $(seq 1 $maximumSweepCount); do
+            remainingResourceIds=$(az resource list --resource-group "$RG" --query "[].id" -o tsv)
+            if [ -z "$remainingResourceIds" ]; then
+              echo "Resource group is empty."
+              exit 0
+            fi
+            echo "Sweep ${sweepNumber}/${maximumSweepCount}: deleting remaining resources:"
+            echo "$remainingResourceIds"
+            while IFS= read -r remainingResourceId; do
+              az resource delete --ids "$remainingResourceId" \
+                || echo "::warning::Failed to delete ${remainingResourceId}; will retry."
+            done <<< "$remainingResourceIds"
+          done
+
+          remainingResourceIds=$(az resource list --resource-group "$RG" --query "[].id" -o tsv)
+          if [ -n "$remainingResourceIds" ]; then
+            echo "::error::Resources still present after ${maximumSweepCount} sweeps:"
+            echo "$remainingResourceIds"
+            exit 1
+          fi
+
+      - name: Purge soft-deleted Key Vaults
+        if: ${{ steps.vaults.outputs.names != '' }}
+        env:
+          VAULT_NAMES: ${{ steps.vaults.outputs.names }}
+        run: |
+          set -uo pipefail
+          for vaultName in $VAULT_NAMES; do
+            echo "Purging Key Vault ${vaultName}"
+            az keyvault purge --name "$vaultName" \
+              || echo "::warning::Could not purge ${vaultName}. Next provision with the same environment name will fail until it is purged."
+          done
+
+      - name: Show remaining resources
+        if: always()
         env:
           RG: ${{ inputs.resource_group }}
-          ENV_NAME: ${{ inputs.environment_name }}
         run: |
-          az resource list \
-            --resource-group "$RG" \
-            --query "[?tags.\"azd-env-name\"=='${ENV_NAME}'].{name:name, type:type}" -o table
+          az resource list --resource-group "$RG" --query "[].{name:name, type:type}" -o table
