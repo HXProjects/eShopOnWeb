@@ -93,24 +93,6 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   }
 }
 
-/*
-var commonSettings = {
-  ASPNETCORE_ENVIRONMENT: 'Production'
-  ASPNETCORE_URLS: 'http://+:8080'
-  ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
-  WEBSITES_PORT: '8080'
-  WEBSITES_ENABLE_APP_SERVICE_STORAGE: 'true'
-  UseOnlyInMemoryDatabase: 'false'
-  UseVault: 'false'
-  InitializeDatabaseOnStartup: 'false'
-  baseUrls__apiBase: '${apiUrl}/api/'
-  Logging__LogLevel__Default: 'Information'
-  Logging__LogLevel__Microsoft: 'Warning'
-  'Logging__LogLevel__Microsoft.Hosting.Lifetime': 'Information'
-  APPLICATIONINSIGHTS_CONNECTION_STRING: deployApps ? applicationInsights.properties.ConnectionString : ''
-}
-*/
-
 resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
   name: 'logic-order-failure-${resourceToken}'
   location: location

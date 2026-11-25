@@ -50,12 +50,6 @@ jobs:
             -c Release \
             -o publish/web
 
-      - name: Build and publish PublicApi
-        run: |
-          dotnet publish src/PublicApi/PublicApi.csproj \
-            -c Release \
-            -o publish/api
-
       - name: Build and publish OrderItemsReserver
         run: |
           dotnet publish src/OrderItemsReserver/OrderItemsReserver.csproj \
@@ -91,7 +85,7 @@ jobs:
             --src-path web.zip \
             --type zip
 
-      - name: Deploy PublicApi to staging slot
+      - name: Build and deploy PublicApi container to staging slot
         run: |
           (cd publish/api && zip -r ../../api.zip .)
           az webapp deploy \
