@@ -617,7 +617,7 @@ module appServicePlan2 './core/host/appserviceplan.bicep' = {
     reserved: true
     perSiteScaling: true
     sku: {
-      name: 'S1'
+      name: 'P0v3'
     }
   }
 }
