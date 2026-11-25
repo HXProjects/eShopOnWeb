@@ -4,8 +4,8 @@
   "metadata": {
     "_generator": {
       "name": "bicep",
-      "version": "0.48.1.52935",
-      "templateHash": "14865156055330288799"
+      "version": "0.49.2.45890",
+      "templateHash": "18000033120763807047"
     }
   },
   "parameters": {
@@ -30,6 +30,60 @@
       "minLength": 1,
       "metadata": {
         "description": "Secondary location for Web #2"
+      }
+    },
+    "sqlAdminPassword": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Administrator password for Azure SQL"
+      }
+    },
+    "sqlAppPassword": {
+      "type": "securestring",
+      "minLength": 16,
+      "maxLength": 128,
+      "metadata": {
+        "description": "Password for the eshop_app database user used by the running applications."
+      }
+    },
+    "sqlEntraAdminName": {
+      "type": "string",
+      "metadata": {
+        "description": "Display name of the Microsoft Entra principal that administers Azure SQL."
+      }
+    },
+    "sqlEntraAdminObjectId": {
+      "type": "string",
+      "metadata": {
+        "description": "Object ID of the Microsoft Entra principal that administers Azure SQL."
+      }
+    },
+    "orderNotificationRecipient": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Email address for order-reservation failure notifications. Set before testing email delivery."
+      }
+    },
+    "gmailConnectionName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Resource name of an existing authorized Gmail API connection in this resource group and primary location. Leave empty to create a disabled workflow for Gmail setup."
+      }
+    },
+    "enableOrderFailureNotifications": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Enable order failure emails only after Gmail is authorized and a recipient is configured."
+      }
+    },
+    "assignServiceBusRoles": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Create Service Bus role assignments. Requires permission to assign Azure roles."
       }
     }
   },
@@ -169,13 +223,274 @@
       "webSitesFunctions": "func-",
       "webStaticSites": "stapp-"
     },
-    "abbrs": "[variables('$fxv#0')]",
-    "resourceToken": "[toLower(parameters('environmentName'))]",
+    "configureOrderFailureNotifications": "[not(empty(parameters('gmailConnectionName')))]",
+    "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]",
+    "registryName": "[format('acr{0}', variables('token'))]",
     "tags": {
       "azd-env-name": "[parameters('environmentName')]"
-    }
+    },
+    "abbrs": "[variables('$fxv#0')]",
+    "resourceToken": "[toLower(parameters('environmentName'))]",
+    "quotedSqlAppPassword": "[replace(parameters('sqlAppPassword'), '\"', '\"\"')]",
+    "orderReservationsQueueName": "order-reservations"
   },
   "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "order-notification-servicebus",
+      "location": "[parameters('location')]",
+      "properties": {
+        "displayName": "order-notification-servicebus",
+        "api": {
+          "id": "[subscriptionResourceId('Microsoft.Web/locations/managedApis', parameters('location'), 'servicebus')]"
+        },
+        "parameterValues": {
+          "connectionString": "[listKeys(resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-listen'), '2024-01-01').primaryConnectionString]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-listen')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ContainerRegistry/registries",
+      "apiVersion": "2023-07-01",
+      "name": "[variables('registryName')]",
+      "location": "[parameters('location2')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Basic"
+      },
+      "properties": {
+        "adminUserEnabled": true,
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[format('logic-order-failure-{0}', variables('resourceToken'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "state": "[if(and(and(variables('configureOrderFailureNotifications'), not(empty(parameters('orderNotificationRecipient')))), parameters('enableOrderFailureNotifications')), 'Enabled', 'Disabled')]",
+        "parameters": {
+          "$connections": {
+            "value": "[union(createObject('servicebus', createObject('connectionId', resourceId('Microsoft.Web/connections', 'order-notification-servicebus'), 'connectionName', 'order-notification-servicebus', 'id', subscriptionResourceId('Microsoft.Web/locations/managedApis', parameters('location'), 'servicebus'))), if(variables('configureOrderFailureNotifications'), createObject('gmail', createObject('connectionId', resourceId('Microsoft.Web/connections', parameters('gmailConnectionName')), 'connectionName', parameters('gmailConnectionName'), 'id', subscriptionResourceId('Microsoft.Web/locations/managedApis', parameters('location'), 'gmail'))), createObject()))]"
+          }
+        },
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "type": "Object",
+              "defaultValue": {}
+            }
+          },
+          "triggers": {
+            "When_dead_letter_message_received": {
+              "type": "ApiConnection",
+              "recurrence": {
+                "frequency": "Minute",
+                "interval": 1
+              },
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['servicebus']['connectionId']"
+                  }
+                },
+                "method": "get",
+                "path": "[format('/@{{encodeURIComponent(''{0}'')}}/messages/head/peek', variables('orderReservationsQueueName'))]",
+                "queries": {
+                  "queueType": "DeadLetter"
+                }
+              }
+            }
+          },
+          "actions": "[if(variables('configureOrderFailureNotifications'), createObject('Send_order_failure_email', createObject('type', 'ApiConnection', 'runAfter', createObject(), 'inputs', createObject('host', createObject('connection', createObject('name', '@parameters(''$connections'')[''gmail''][''connectionId'']')), 'method', 'post', 'path', '/v2/Mail', 'body', createObject('To', parameters('orderNotificationRecipient'), 'Subject', 'Order reservation failed - manual processing required', 'Body', '                <p>The order request could not be saved to Blob Storage. Please process it manually.</p>\n                <pre>@{replace(replace(replace(base64ToString(triggerBody()?[''ContentData'']), ''&'', ''&amp;''), ''<'', ''&lt;''), ''>'', ''&gt;'')}</pre>\n                ', 'Importance', 'High'))), 'Complete_dead_letter_message', createObject('type', 'ApiConnection', 'runAfter', createObject('Send_order_failure_email', createArray('Succeeded')), 'inputs', createObject('host', createObject('connection', createObject('name', '@parameters(''$connections'')[''servicebus''][''connectionId'']')), 'method', 'delete', 'path', format('/@{{encodeURIComponent(''{0}'')}}/messages/complete', variables('orderReservationsQueueName')), 'queries', createObject('lockToken', '@triggerBody()?[''LockToken'']', 'queueType', 'DeadLetter')))), createObject('Gmail_setup_pending', createObject('type', 'Compose', 'runAfter', createObject(), 'inputs', 'Keep this workflow disabled. Create and authorize a Gmail BYOA connection in Designer, then rerun provisioning with its resource name to install the email and message-completion actions.')))]",
+          "outputs": {}
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', 'order-notification-servicebus')]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "tenantId": "[tenant().tenantId]",
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "enableRbacAuthorization": false,
+        "accessPolicies": []
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+      "properties": {
+        "value": "[format('Server=tcp:{0},1433;Database={1};User ID=eshop_app;Password=\"{2}\";Encrypt=True;TrustServerCertificate=False;', reference(resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))), '2023-08-01').fullyQualifiedDomainName, 'CatalogDb', variables('quotedSqlAppPassword'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers/databases', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogDb')]",
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+        "[resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+      "properties": {
+        "value": "[format('Server=tcp:{0},1433;Database={1};User ID=eshop_app;Password=\"{2}\";Encrypt=True;TrustServerCertificate=False;', reference(resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))), '2023-08-01').fullyQualifiedDomainName, 'IdentityDb', variables('quotedSqlAppPassword'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+        "[resourceId('Microsoft.Sql/servers/databases', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityDb')]",
+        "[resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/accessPolicies",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'add')]",
+      "properties": {
+        "accessPolicies": [
+          {
+            "tenantId": "[tenant().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Resources/deployments', 'web1'), '2025-04-01').outputs.identityPrincipalId.value]",
+            "permissions": {
+              "secrets": [
+                "get"
+              ]
+            }
+          },
+          {
+            "tenantId": "[tenant().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Resources/deployments', 'web2'), '2025-04-01').outputs.identityPrincipalId.value]",
+            "permissions": {
+              "secrets": [
+                "get"
+              ]
+            }
+          },
+          {
+            "tenantId": "[tenant().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Resources/deployments', 'publicapi'), '2025-04-01').outputs.identityPrincipalId.value]",
+            "permissions": {
+              "secrets": [
+                "get"
+              ]
+            }
+          },
+          {
+            "tenantId": "[tenant().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+            "permissions": {
+              "secrets": [
+                "get"
+              ]
+            }
+          },
+          {
+            "tenantId": "[tenant().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+            "permissions": {
+              "secrets": [
+                "get"
+              ]
+            }
+          },
+          {
+            "tenantId": "[tenant().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+            "permissions": {
+              "secrets": [
+                "get"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+        "[resourceId('Microsoft.Resources/deployments', 'publicapi')]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]",
+        "[resourceId('Microsoft.Resources/deployments', 'web1')]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]",
+        "[resourceId('Microsoft.Resources/deployments', 'web2')]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]"
+      ]
+    },
+    {
+      "type": "Microsoft.Sql/servers",
+      "apiVersion": "2023-08-01",
+      "name": "[format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "administratorLogin": "sqladmin",
+        "administratorLoginPassword": "[parameters('sqlAdminPassword')]",
+        "version": "12.0",
+        "minimalTlsVersion": "1.2",
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Sql/servers/administrators",
+      "apiVersion": "2023-08-01",
+      "name": "[format('{0}/{1}', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'ActiveDirectory')]",
+      "properties": {
+        "administratorType": "ActiveDirectory",
+        "login": "[parameters('sqlEntraAdminName')]",
+        "sid": "[parameters('sqlEntraAdminObjectId')]",
+        "tenantId": "[tenant().tenantId]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Sql/servers/databases",
+      "apiVersion": "2023-08-01",
+      "name": "[format('{0}/{1}', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogDb')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Basic",
+        "tier": "Basic"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Sql/servers/databases",
+      "apiVersion": "2023-08-01",
+      "name": "[format('{0}/{1}', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityDb')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Basic",
+        "tier": "Basic"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
     {
       "type": "Microsoft.OperationalInsights/workspaces",
       "apiVersion": "2023-09-01",
@@ -205,6 +520,80 @@
       ]
     },
     {
+      "type": "Microsoft.DocumentDB/databaseAccounts",
+      "apiVersion": "2024-05-15",
+      "name": "[format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "GlobalDocumentDB",
+      "properties": {
+        "databaseAccountOfferType": "Standard",
+        "capabilities": [
+          {
+            "name": "EnableServerless"
+          }
+        ],
+        "locations": [
+          {
+            "locationName": "[parameters('location')]",
+            "failoverPriority": 0
+          }
+        ],
+        "consistencyPolicy": {
+          "defaultConsistencyLevel": "Session"
+        },
+        "disableLocalAuth": true
+      }
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases",
+      "apiVersion": "2024-05-15",
+      "name": "[format('{0}/{1}', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery')]",
+      "properties": {
+        "resource": {
+          "id": "delivery"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers",
+      "apiVersion": "2024-05-15",
+      "name": "[format('{0}/{1}/{2}', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery', 'orders')]",
+      "properties": {
+        "resource": {
+          "id": "orders",
+          "partitionKey": {
+            "paths": [
+              "/id"
+            ],
+            "kind": "Hash"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery')]"
+      ]
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
+      "apiVersion": "2024-05-15",
+      "name": "[format('{0}/{1}', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), guid(resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))), 'orderItemsReserver', 'delivery-orders-contributor'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'orderItemsReserver'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "roleDefinitionId": "[format('{0}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002', resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))))]",
+        "scope": "[format('{0}/dbs/{1}/colls/{2}', resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))), 'delivery', 'orders')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery')]",
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery', 'orders')]",
+        "[resourceId('Microsoft.Resources/deployments', 'orderItemsReserver')]"
+      ]
+    },
+    {
       "type": "Microsoft.Storage/storageAccounts",
       "apiVersion": "2023-05-01",
       "name": "[format('st{0}', uniqueString(resourceGroup().id))]",
@@ -222,12 +611,114 @@
       }
     },
     {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-01-01",
+      "name": "[format('{0}/{1}', format('st{0}', uniqueString(resourceGroup().id)), 'default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-01-01",
+      "name": "[format('{0}/{1}/{2}', format('st{0}', uniqueString(resourceGroup().id)), 'default', 'order-reservations')]",
+      "properties": {
+        "publicAccess": "None"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', format('st{0}', uniqueString(resourceGroup().id)), 'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces",
+      "apiVersion": "2024-01-01",
+      "name": "[format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Basic",
+        "tier": "Basic"
+      }
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces/AuthorizationRules",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send')]",
+      "properties": {
+        "rights": [
+          "Send"
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces/AuthorizationRules",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-listen')]",
+      "properties": {
+        "rights": [
+          "Listen"
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces/queues",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "properties": {
+        "maxDeliveryCount": 1
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+      ]
+    },
+    {
+      "condition": "[parameters('assignServiceBusRoles')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName')), 'orderDetailsReserver-servicebus-receiver')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4f6d3b9b-027b-4f4c-914f-0e5a2a2247e0')]",
+        "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'orderDetailsReserver'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'orderDetailsReserver')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]"
+      ]
+    },
+    {
+      "condition": "[and(parameters('assignServiceBusRoles'), variables('configureOrderFailureNotifications'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName')), 'order-failure-notification-receiver')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4f6d3b9b-027b-4f4c-914f-0e5a2a2247e0')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', format('logic-order-failure-{0}', variables('resourceToken'))), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', format('logic-order-failure-{0}', variables('resourceToken')))]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]"
+      ]
+    },
+    {
       "type": "Microsoft.Web/sites/slots",
       "apiVersion": "2022-03-01",
       "name": "[format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken'))]",
       "location": "[parameters('location')]",
       "tags": "[union(variables('tags'), createObject('azd-service-name', 'web'))]",
       "kind": "app",
+      "identity": {
+        "type": "SystemAssigned"
+      },
       "properties": {
         "serverFarmId": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplan1'), '2025-04-01').outputs.id.value]",
         "siteConfig": {
@@ -238,7 +729,31 @@
           "appSettings": [
             {
               "name": "UseOnlyInMemoryDatabase",
-              "value": "true"
+              "value": "false"
+            },
+            {
+              "name": "UseVault",
+              "value": "false"
+            },
+            {
+              "name": "InitializeDatabaseOnStartup",
+              "value": "false"
+            },
+            {
+              "name": "ConnectionStrings__CatalogConnection",
+              "value": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection'), '2023-07-01').secretUriWithVersion)]"
+            },
+            {
+              "name": "ConnectionStrings__IdentityConnection",
+              "value": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection'), '2023-07-01').secretUriWithVersion)]"
+            },
+            {
+              "name": "ServiceBusConnection",
+              "value": "[listKeys(resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send'), '2024-01-01').primaryConnectionString]"
+            },
+            {
+              "name": "OrderReservationsQueue",
+              "value": "[variables('orderReservationsQueueName')]"
             }
           ]
         },
@@ -246,6 +761,9 @@
       },
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'appserviceplan1')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send')]",
         "[resourceId('Microsoft.Resources/deployments', 'web1')]"
       ]
     },
@@ -256,6 +774,9 @@
       "location": "[parameters('location2')]",
       "tags": "[union(variables('tags'), createObject('azd-service-name', 'web2'))]",
       "kind": "app",
+      "identity": {
+        "type": "SystemAssigned"
+      },
       "properties": {
         "serverFarmId": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplan2'), '2025-04-01').outputs.id.value]",
         "siteConfig": {
@@ -266,7 +787,31 @@
           "appSettings": [
             {
               "name": "UseOnlyInMemoryDatabase",
-              "value": "true"
+              "value": "false"
+            },
+            {
+              "name": "UseVault",
+              "value": "false"
+            },
+            {
+              "name": "InitializeDatabaseOnStartup",
+              "value": "false"
+            },
+            {
+              "name": "ConnectionStrings__CatalogConnection",
+              "value": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection'), '2023-07-01').secretUriWithVersion)]"
+            },
+            {
+              "name": "ConnectionStrings__IdentityConnection",
+              "value": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection'), '2023-07-01').secretUriWithVersion)]"
+            },
+            {
+              "name": "ServiceBusConnection",
+              "value": "[listKeys(resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send'), '2024-01-01').primaryConnectionString]"
+            },
+            {
+              "name": "OrderReservationsQueue",
+              "value": "[variables('orderReservationsQueueName')]"
             }
           ]
         },
@@ -274,7 +819,74 @@
       },
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'appserviceplan2')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send')]",
         "[resourceId('Microsoft.Resources/deployments', 'web2')]"
+      ]
+    },
+    {
+      "condition": "[parameters('assignServiceBusRoles')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName')), 'web1-servicebus-data-sender')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')]",
+        "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'web1'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+        "[resourceId('Microsoft.Resources/deployments', 'web1')]"
+      ]
+    },
+    {
+      "condition": "[parameters('assignServiceBusRoles')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName')), 'web2-servicebus-data-sender')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')]",
+        "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'web2'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+        "[resourceId('Microsoft.Resources/deployments', 'web2')]"
+      ]
+    },
+    {
+      "condition": "[parameters('assignServiceBusRoles')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName')), 'web1-staging-servicebus-data-sender')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')]",
+        "principalId": "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]"
+      ]
+    },
+    {
+      "condition": "[parameters('assignServiceBusRoles')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName')), 'web2-staging-servicebus-data-sender')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')]",
+        "principalId": "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces/queues', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), variables('orderReservationsQueueName'))]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]"
       ]
     },
     {
@@ -283,31 +895,28 @@
       "name": "[format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken'))]",
       "location": "[parameters('location2')]",
       "tags": "[union(variables('tags'), createObject('azd-service-name', 'publicapi'))]",
-      "kind": "app",
+      "kind": "app,linux,container",
+      "identity": {
+        "type": "SystemAssigned"
+      },
       "properties": {
-        "serverFarmId": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplan2'), '2025-04-01').outputs.id.value]",
+        "serverFarmId": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplanapi'), '2025-04-01').outputs.id.value]",
         "siteConfig": {
-          "netFrameworkVersion": "v10.0",
+          "linuxFxVersion": "[format('DOCKER|{0}/eshoppublicapi:latest', reference(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').loginServer)]",
           "alwaysOn": true,
           "ftpsState": "FtpsOnly",
           "minTlsVersion": "1.2",
-          "appSettings": [
-            {
-              "name": "UseOnlyInMemoryDatabase",
-              "value": "true"
-            },
-            {
-              "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
-              "value": "[reference(resourceId('Microsoft.Insights/components', format('appi-publicapi-{0}', variables('resourceToken'))), '2020-02-02').ConnectionString]"
-            }
-          ]
+          "appSettings": "[concat(map(items(createObject('WEBSITES_PORT', '8080', 'WEBSITES_ENABLE_APP_SERVICE_STORAGE', 'false', 'DOCKER_REGISTRY_SERVER_URL', format('https://{0}', reference(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').loginServer), 'DOCKER_REGISTRY_SERVER_USERNAME', listCredentials(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').username, 'DOCKER_REGISTRY_SERVER_PASSWORD', listCredentials(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').passwords[0].value)), lambda('s', createObject('name', lambdaVariables('s').key, 'value', lambdaVariables('s').value))), createArray(createObject('name', 'UseOnlyInMemoryDatabase', 'value', 'false'), createObject('name', 'UseVault', 'value', 'false'), createObject('name', 'InitializeDatabaseOnStartup', 'value', 'false'), createObject('name', 'ConnectionStrings__CatalogConnection', 'value', format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection'), '2023-07-01').secretUriWithVersion)), createObject('name', 'ConnectionStrings__IdentityConnection', 'value', format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection'), '2023-07-01').secretUriWithVersion)), createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'value', reference(resourceId('Microsoft.Insights/components', format('appi-publicapi-{0}', variables('resourceToken'))), '2020-02-02').ConnectionString)))]"
         },
         "httpsOnly": true
       },
       "dependsOn": [
         "[resourceId('Microsoft.Insights/components', format('appi-publicapi-{0}', variables('resourceToken')))]",
-        "[resourceId('Microsoft.Resources/deployments', 'appserviceplan2')]",
-        "[resourceId('Microsoft.Resources/deployments', 'publicapi')]"
+        "[resourceId('Microsoft.Resources/deployments', 'appserviceplanapi')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+        "[resourceId('Microsoft.Resources/deployments', 'publicapi')]",
+        "[resourceId('Microsoft.ContainerRegistry/registries', variables('registryName'))]"
       ]
     },
     {
@@ -444,8 +1053,101 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.48.1.52935",
-              "templateHash": "1886190108414902221"
+              "version": "0.49.2.45890",
+              "templateHash": "4692506747233552515"
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]"
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {}
+            },
+            "kind": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "reserved": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "perSiteScaling": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "sku": {
+              "type": "object"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Web/serverfarms",
+              "apiVersion": "2022-03-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": "[parameters('sku')]",
+              "kind": "[parameters('kind')]",
+              "properties": {
+                "reserved": "[parameters('reserved')]",
+                "perSiteScaling": "[parameters('perSiteScaling')]"
+              }
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Web/serverfarms', parameters('name'))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "appserviceplanapi",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": {
+            "value": "[format('{0}api-{1}', variables('abbrs').webServerFarms, variables('resourceToken'))]"
+          },
+          "location": {
+            "value": "[parameters('location2')]"
+          },
+          "tags": {
+            "value": "[variables('tags')]"
+          },
+          "kind": {
+            "value": "linux"
+          },
+          "reserved": {
+            "value": true
+          },
+          "sku": {
+            "value": {
+              "name": "S1"
+            }
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "4692506747233552515"
             }
           },
           "parameters": {
@@ -510,6 +1212,9 @@
         },
         "mode": "Incremental",
         "parameters": {
+          "managedIdentity": {
+            "value": true
+          },
           "name": {
             "value": "[format('{0}oir-{1}', variables('abbrs').webSitesAppService, variables('resourceToken'))]"
           },
@@ -536,7 +1241,9 @@
               "FUNCTIONS_EXTENSION_VERSION": "~4",
               "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
               "AzureWebJobsStorage": "[format('DefaultEndpointsProtocol=https;AccountName={0};AccountKey={1};EndpointSuffix={2}', format('st{0}', uniqueString(resourceGroup().id)), listKeys(resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id))), '2023-05-01').keys[0].value, environment().suffixes.storage)]",
-              "OrderStorageConnection": "[format('DefaultEndpointsProtocol=https;AccountName={0};AccountKey={1};EndpointSuffix={2}', format('st{0}', uniqueString(resourceGroup().id)), listKeys(resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id))), '2023-05-01').keys[0].value, environment().suffixes.storage)]",
+              "Cosmos__Endpoint": "[reference(resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))), '2024-05-15').documentEndpoint]",
+              "Cosmos__DatabaseName": "delivery",
+              "Cosmos__ContainerName": "orders",
               "WEBSITE_RUN_FROM_PACKAGE": "1"
             }
           }
@@ -547,8 +1254,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.48.1.52935",
-              "templateHash": "18199692194780929330"
+              "version": "0.49.2.45890",
+              "templateHash": "3924094610219683264"
             }
           },
           "parameters": {
@@ -615,7 +1322,7 @@
               "defaultValue": ""
             },
             "appSettings": {
-              "type": "object",
+              "type": "secureObject",
               "defaultValue": {}
             },
             "clientAffinityEnabled": {
@@ -747,12 +1454,287 @@
             "uri": {
               "type": "string",
               "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').defaultHostName)]"
+            },
+            "possibleOutboundIpAddresses": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').possibleOutboundIpAddresses]"
             }
           }
         }
       },
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'appserviceplan1')]",
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery')]",
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers', format('cosmos-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'delivery', 'orders')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "orderDetailsReserver",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "managedIdentity": {
+            "value": true
+          },
+          "name": {
+            "value": "[format('{0}odr-{1}', variables('abbrs').webSitesAppService, variables('resourceToken'))]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[union(variables('tags'), createObject('azd-service-name', 'orderDetailsReserver'))]"
+          },
+          "appServicePlanId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplan1'), '2025-04-01').outputs.id.value]"
+          },
+          "runtimeName": {
+            "value": "dotnet-isolated"
+          },
+          "runtimeVersion": {
+            "value": "10.0"
+          },
+          "kind": {
+            "value": "functionapp"
+          },
+          "appSettings": {
+            "value": {
+              "FUNCTIONS_EXTENSION_VERSION": "~4",
+              "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+              "AzureWebJobsStorage": "[format('DefaultEndpointsProtocol=https;AccountName={0};AccountKey={1};EndpointSuffix={2}', format('st{0}', uniqueString(resourceGroup().id)), listKeys(resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id))), '2023-05-01').keys[0].value, environment().suffixes.storage)]",
+              "WEBSITE_RUN_FROM_PACKAGE": "1",
+              "ServiceBusConnection": "[listKeys(resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-listen'), '2024-01-01').primaryConnectionString]",
+              "OrderReservationsQueue": "[variables('orderReservationsQueueName')]",
+              "OrderReservationsBlobConnection": "[format('DefaultEndpointsProtocol=https;AccountName={0};AccountKey={1};EndpointSuffix={2}', format('st{0}', uniqueString(resourceGroup().id)), listKeys(resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id))), '2023-05-01').keys[0].value, environment().suffixes.storage)]",
+              "OrderReservationsBlobContainer": "order-reservations"
+            }
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "3924094610219683264"
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]"
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {}
+            },
+            "applicationInsightsName": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "appServicePlanId": {
+              "type": "string"
+            },
+            "keyVaultName": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "managedIdentity": {
+              "type": "bool",
+              "defaultValue": "[not(empty(parameters('keyVaultName')))]"
+            },
+            "runtimeName": {
+              "type": "string",
+              "allowedValues": [
+                "dotnet",
+                "dotnetcore",
+                "dotnet-isolated",
+                "node",
+                "python",
+                "java",
+                "powershell",
+                "custom"
+              ]
+            },
+            "runtimeNameAndVersion": {
+              "type": "string",
+              "defaultValue": "[format('{0}|{1}', parameters('runtimeName'), parameters('runtimeVersion'))]"
+            },
+            "runtimeVersion": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "defaultValue": "app"
+            },
+            "allowedOrigins": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "alwaysOn": {
+              "type": "bool",
+              "defaultValue": true
+            },
+            "appCommandLine": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "appSettings": {
+              "type": "secureObject",
+              "defaultValue": {}
+            },
+            "clientAffinityEnabled": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "enableOryxBuild": {
+              "type": "bool",
+              "defaultValue": "[contains(parameters('kind'), 'linux')]"
+            },
+            "functionAppScaleLimit": {
+              "type": "int",
+              "defaultValue": -1
+            },
+            "linuxFxVersion": {
+              "type": "string",
+              "defaultValue": "[if(contains(parameters('kind'), 'linux'), parameters('runtimeNameAndVersion'), '')]"
+            },
+            "netFrameworkVersion": {
+              "type": "string",
+              "defaultValue": "[if(not(contains(parameters('kind'), 'linux')), 'v10.0', '')]"
+            },
+            "minimumElasticInstanceCount": {
+              "type": "int",
+              "defaultValue": -1
+            },
+            "numberOfWorkers": {
+              "type": "int",
+              "defaultValue": -1
+            },
+            "scmDoBuildDuringDeployment": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "use32BitWorkerProcess": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "ftpsState": {
+              "type": "string",
+              "defaultValue": "FtpsOnly"
+            },
+            "healthCheckPath": {
+              "type": "string",
+              "defaultValue": ""
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Web/sites/config",
+              "apiVersion": "2022-03-01",
+              "name": "[format('{0}/{1}', parameters('name'), 'appsettings')]",
+              "properties": "[union(parameters('appSettings'), createObject('SCM_DO_BUILD_DURING_DEPLOYMENT', string(parameters('scmDoBuildDuringDeployment')), 'ENABLE_ORYX_BUILD', string(parameters('enableOryxBuild'))), if(not(empty(parameters('applicationInsightsName'))), createObject('APPLICATIONINSIGHTS_CONNECTION_STRING', reference(resourceId('Microsoft.Insights/components', parameters('applicationInsightsName')), '2020-02-02').ConnectionString), createObject()), if(not(empty(parameters('keyVaultName'))), createObject('AZURE_KEY_VAULT_ENDPOINT', reference(resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName')), '2022-07-01').vaultUri), createObject()))]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', parameters('name'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites/config",
+              "apiVersion": "2022-03-01",
+              "name": "[format('{0}/{1}', parameters('name'), 'logs')]",
+              "properties": {
+                "applicationLogs": {
+                  "fileSystem": {
+                    "level": "Verbose"
+                  }
+                },
+                "detailedErrorMessages": {
+                  "enabled": true
+                },
+                "failedRequestsTracing": {
+                  "enabled": true
+                },
+                "httpLogs": {
+                  "fileSystem": {
+                    "enabled": true,
+                    "retentionInDays": 1,
+                    "retentionInMb": 35
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', parameters('name'))]",
+                "[resourceId('Microsoft.Web/sites/config', parameters('name'), 'appsettings')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites",
+              "apiVersion": "2022-03-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "kind": "[parameters('kind')]",
+              "properties": {
+                "serverFarmId": "[parameters('appServicePlanId')]",
+                "siteConfig": {
+                  "linuxFxVersion": "[parameters('linuxFxVersion')]",
+                  "netFrameworkVersion": "[if(not(empty(parameters('netFrameworkVersion'))), parameters('netFrameworkVersion'), null())]",
+                  "alwaysOn": "[parameters('alwaysOn')]",
+                  "ftpsState": "[parameters('ftpsState')]",
+                  "minTlsVersion": "1.2",
+                  "appCommandLine": "[parameters('appCommandLine')]",
+                  "numberOfWorkers": "[if(not(equals(parameters('numberOfWorkers'), -1)), parameters('numberOfWorkers'), null())]",
+                  "minimumElasticInstanceCount": "[if(not(equals(parameters('minimumElasticInstanceCount'), -1)), parameters('minimumElasticInstanceCount'), null())]",
+                  "use32BitWorkerProcess": "[parameters('use32BitWorkerProcess')]",
+                  "functionAppScaleLimit": "[if(not(equals(parameters('functionAppScaleLimit'), -1)), parameters('functionAppScaleLimit'), null())]",
+                  "healthCheckPath": "[parameters('healthCheckPath')]",
+                  "cors": {
+                    "allowedOrigins": "[union(createArray('https://portal.azure.com', 'https://ms.portal.azure.com'), parameters('allowedOrigins'))]"
+                  }
+                },
+                "clientAffinityEnabled": "[parameters('clientAffinityEnabled')]",
+                "httpsOnly": true
+              },
+              "identity": {
+                "type": "[if(parameters('managedIdentity'), 'SystemAssigned', 'None')]"
+              }
+            }
+          ],
+          "outputs": {
+            "identityPrincipalId": {
+              "type": "string",
+              "value": "[if(parameters('managedIdentity'), reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01', 'full').identity.principalId, '')]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[parameters('name')]"
+            },
+            "uri": {
+              "type": "string",
+              "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').defaultHostName)]"
+            },
+            "possibleOutboundIpAddresses": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').possibleOutboundIpAddresses]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'appserviceplan1')]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', format('st{0}', uniqueString(resourceGroup().id)), 'default', 'order-reservations')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-listen')]",
         "[resourceId('Microsoft.Storage/storageAccounts', format('st{0}', uniqueString(resourceGroup().id)))]"
       ]
     },
@@ -790,8 +1772,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.48.1.52935",
-              "templateHash": "1886190108414902221"
+              "version": "0.49.2.45890",
+              "templateHash": "4692506747233552515"
             }
           },
           "parameters": {
@@ -856,6 +1838,9 @@
         },
         "mode": "Incremental",
         "parameters": {
+          "managedIdentity": {
+            "value": true
+          },
           "name": {
             "value": "[format('{0}web1-{1}', variables('abbrs').webSitesAppService, variables('resourceToken'))]"
           },
@@ -876,8 +1861,14 @@
           },
           "appSettings": {
             "value": {
-              "UseOnlyInMemoryDatabase": "true",
-              "OrderItemsReserver__Url": "[format('{0}/api/OrderRequest', reference(resourceId('Microsoft.Resources/deployments', 'orderItemsReserver'), '2025-04-01').outputs.uri.value)]"
+              "UseOnlyInMemoryDatabase": "false",
+              "UseVault": "false",
+              "InitializeDatabaseOnStartup": "false",
+              "ConnectionStrings__CatalogConnection": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection'), '2023-07-01').secretUriWithVersion)]",
+              "ConnectionStrings__IdentityConnection": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection'), '2023-07-01').secretUriWithVersion)]",
+              "OrderItemsReserver__Url": "[format('{0}/api/OrderRequest', reference(resourceId('Microsoft.Resources/deployments', 'orderItemsReserver'), '2025-04-01').outputs.uri.value)]",
+              "ServiceBusConnection": "[listKeys(resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send'), '2024-01-01').primaryConnectionString]",
+              "OrderReservationsQueue": "[variables('orderReservationsQueueName')]"
             }
           }
         },
@@ -887,8 +1878,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.48.1.52935",
-              "templateHash": "18199692194780929330"
+              "version": "0.49.2.45890",
+              "templateHash": "3924094610219683264"
             }
           },
           "parameters": {
@@ -955,7 +1946,7 @@
               "defaultValue": ""
             },
             "appSettings": {
-              "type": "object",
+              "type": "secureObject",
               "defaultValue": {}
             },
             "clientAffinityEnabled": {
@@ -1087,13 +2078,20 @@
             "uri": {
               "type": "string",
               "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').defaultHostName)]"
+            },
+            "possibleOutboundIpAddresses": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').possibleOutboundIpAddresses]"
             }
           }
         }
       },
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'appserviceplan1')]",
-        "[resourceId('Microsoft.Resources/deployments', 'orderItemsReserver')]"
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+        "[resourceId('Microsoft.Resources/deployments', 'orderItemsReserver')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send')]"
       ]
     },
     {
@@ -1106,6 +2104,9 @@
         },
         "mode": "Incremental",
         "parameters": {
+          "managedIdentity": {
+            "value": true
+          },
           "name": {
             "value": "[format('{0}web2-{1}', variables('abbrs').webSitesAppService, variables('resourceToken'))]"
           },
@@ -1126,8 +2127,14 @@
           },
           "appSettings": {
             "value": {
-              "UseOnlyInMemoryDatabase": "true",
-              "OrderItemsReserver__Url": "[format('{0}/api/OrderRequest', reference(resourceId('Microsoft.Resources/deployments', 'orderItemsReserver'), '2025-04-01').outputs.uri.value)]"
+              "UseOnlyInMemoryDatabase": "false",
+              "UseVault": "false",
+              "InitializeDatabaseOnStartup": "false",
+              "ConnectionStrings__CatalogConnection": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection'), '2023-07-01').secretUriWithVersion)]",
+              "ConnectionStrings__IdentityConnection": "[format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection'), '2023-07-01').secretUriWithVersion)]",
+              "OrderItemsReserver__Url": "[format('{0}/api/OrderRequest', reference(resourceId('Microsoft.Resources/deployments', 'orderItemsReserver'), '2025-04-01').outputs.uri.value)]",
+              "ServiceBusConnection": "[listKeys(resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send'), '2024-01-01').primaryConnectionString]",
+              "OrderReservationsQueue": "[variables('orderReservationsQueueName')]"
             }
           }
         },
@@ -1137,8 +2144,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.48.1.52935",
-              "templateHash": "18199692194780929330"
+              "version": "0.49.2.45890",
+              "templateHash": "3924094610219683264"
             }
           },
           "parameters": {
@@ -1205,7 +2212,7 @@
               "defaultValue": ""
             },
             "appSettings": {
-              "type": "object",
+              "type": "secureObject",
               "defaultValue": {}
             },
             "clientAffinityEnabled": {
@@ -1337,13 +2344,20 @@
             "uri": {
               "type": "string",
               "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').defaultHostName)]"
+            },
+            "possibleOutboundIpAddresses": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').possibleOutboundIpAddresses]"
             }
           }
         }
       },
       "dependsOn": [
         "[resourceId('Microsoft.Resources/deployments', 'appserviceplan2')]",
-        "[resourceId('Microsoft.Resources/deployments', 'orderItemsReserver')]"
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+        "[resourceId('Microsoft.Resources/deployments', 'orderItemsReserver')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces/AuthorizationRules', format('sb-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'order-reservations-send')]"
       ]
     },
     {
@@ -1356,6 +2370,9 @@
         },
         "mode": "Incremental",
         "parameters": {
+          "managedIdentity": {
+            "value": true
+          },
           "name": {
             "value": "[format('{0}api-{1}', variables('abbrs').webSitesAppService, variables('resourceToken'))]"
           },
@@ -1366,24 +2383,28 @@
             "value": "[union(variables('tags'), createObject('azd-service-name', 'publicapi'))]"
           },
           "appServicePlanId": {
-            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplan2'), '2025-04-01').outputs.id.value]"
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'appserviceplanapi'), '2025-04-01').outputs.id.value]"
           },
           "applicationInsightsName": {
             "value": "[format('appi-publicapi-{0}', variables('resourceToken'))]"
           },
+          "kind": {
+            "value": "app,linux,container"
+          },
           "runtimeName": {
-            "value": "dotnetcore"
+            "value": "custom"
           },
           "runtimeVersion": {
-            "value": "10.0"
+            "value": ""
           },
-          "numberOfWorkers": {
-            "value": 3
+          "linuxFxVersion": {
+            "value": "[format('DOCKER|{0}/eshoppublicapi:latest', reference(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').loginServer)]"
+          },
+          "enableOryxBuild": {
+            "value": false
           },
           "appSettings": {
-            "value": {
-              "UseOnlyInMemoryDatabase": "true"
-            }
+            "value": "[union(createObject('WEBSITES_PORT', '8080', 'WEBSITES_ENABLE_APP_SERVICE_STORAGE', 'false', 'DOCKER_REGISTRY_SERVER_URL', format('https://{0}', reference(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').loginServer), 'DOCKER_REGISTRY_SERVER_USERNAME', listCredentials(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').username, 'DOCKER_REGISTRY_SERVER_PASSWORD', listCredentials(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').passwords[0].value), createObject('UseOnlyInMemoryDatabase', 'false', 'UseVault', 'false', 'InitializeDatabaseOnStartup', 'false', 'ConnectionStrings__CatalogConnection', format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection'), '2023-07-01').secretUriWithVersion), 'ConnectionStrings__IdentityConnection', format('@Microsoft.KeyVault(SecretUri={0})', reference(resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection'), '2023-07-01').secretUriWithVersion)))]"
           }
         },
         "template": {
@@ -1392,8 +2413,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.48.1.52935",
-              "templateHash": "18199692194780929330"
+              "version": "0.49.2.45890",
+              "templateHash": "3924094610219683264"
             }
           },
           "parameters": {
@@ -1460,7 +2481,7 @@
               "defaultValue": ""
             },
             "appSettings": {
-              "type": "object",
+              "type": "secureObject",
               "defaultValue": {}
             },
             "clientAffinityEnabled": {
@@ -1592,13 +2613,92 @@
             "uri": {
               "type": "string",
               "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').defaultHostName)]"
+            },
+            "possibleOutboundIpAddresses": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Web/sites', parameters('name')), '2022-03-01').possibleOutboundIpAddresses]"
             }
           }
         }
       },
       "dependsOn": [
         "[resourceId('Microsoft.Insights/components', format('appi-publicapi-{0}', variables('resourceToken')))]",
-        "[resourceId('Microsoft.Resources/deployments', 'appserviceplan2')]"
+        "[resourceId('Microsoft.Resources/deployments', 'appserviceplanapi')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'CatalogConnection')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', format('kv-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))), 'IdentityConnection')]",
+        "[resourceId('Microsoft.ContainerRegistry/registries', variables('registryName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "sql-firewall",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "serverName": {
+            "value": "[format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))]"
+          },
+          "allowedIpAddresses": {
+            "value": "[union(split(reference(resourceId('Microsoft.Resources/deployments', 'web1'), '2025-04-01').outputs.possibleOutboundIpAddresses.value, ','), split(reference(resourceId('Microsoft.Resources/deployments', 'web2'), '2025-04-01').outputs.possibleOutboundIpAddresses.value, ','), split(reference(resourceId('Microsoft.Resources/deployments', 'publicapi'), '2025-04-01').outputs.possibleOutboundIpAddresses.value, ','), split(reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01').possibleOutboundIpAddresses, ','), split(reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01').possibleOutboundIpAddresses, ','), split(reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01').possibleOutboundIpAddresses, ','))]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "7799275193988749368"
+            }
+          },
+          "parameters": {
+            "serverName": {
+              "type": "string"
+            },
+            "allowedIpAddresses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "resources": {
+            "sqlServer": {
+              "existing": true,
+              "type": "Microsoft.Sql/servers",
+              "apiVersion": "2023-08-01",
+              "name": "[parameters('serverName')]"
+            },
+            "firewallRules": {
+              "copy": {
+                "name": "firewallRules",
+                "count": "[length(parameters('allowedIpAddresses'))]"
+              },
+              "type": "Microsoft.Sql/servers/firewallRules",
+              "apiVersion": "2023-08-01",
+              "name": "[format('{0}/{1}', parameters('serverName'), format('app-{0}', uniqueString(parameters('allowedIpAddresses')[copyIndex()])))]",
+              "properties": {
+                "startIpAddress": "[parameters('allowedIpAddresses')[copyIndex()]]",
+                "endIpAddress": "[parameters('allowedIpAddresses')[copyIndex()]]"
+              }
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'publicapi')]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]",
+        "[resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+        "[resourceId('Microsoft.Resources/deployments', 'web1')]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]",
+        "[resourceId('Microsoft.Resources/deployments', 'web2')]",
+        "[resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1])]"
       ]
     }
   ],
@@ -1606,6 +2706,33 @@
     "WEB1_URL": {
       "type": "string",
       "value": "[reference(resourceId('Microsoft.Resources/deployments', 'web1'), '2025-04-01').outputs.uri.value]"
+    },
+    "SQL_SERVER_FQDN": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Sql/servers', format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))), '2023-08-01').fullyQualifiedDomainName]"
+    },
+    "SQL_SERVER_NAME": {
+      "type": "string",
+      "value": "[format('sql-{0}', uniqueString(resourceGroup().id, parameters('environmentName')))]"
+    },
+    "SQL_CATALOG_DATABASE": {
+      "type": "string",
+      "value": "CatalogDb"
+    },
+    "SQL_IDENTITY_DATABASE": {
+      "type": "string",
+      "value": "IdentityDb"
+    },
+    "SQL_APP_PRINCIPAL_IDS": {
+      "type": "array",
+      "value": [
+        "[reference(resourceId('Microsoft.Resources/deployments', 'web1'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "[reference(resourceId('Microsoft.Resources/deployments', 'web2'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "[reference(resourceId('Microsoft.Resources/deployments', 'publicapi'), '2025-04-01').outputs.identityPrincipalId.value]",
+        "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web1-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+        "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}web2-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]",
+        "[reference(resourceId('Microsoft.Web/sites/slots', split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[0], split(format('{0}api-{1}/staging', variables('abbrs').webSitesAppService, variables('resourceToken')), '/')[1]), '2022-03-01', 'full').identity.principalId]"
+      ]
     },
     "WEB2_URL": {
       "type": "string",
@@ -1626,6 +2753,14 @@
     "LOG_ANALYTICS_WORKSPACE_ID": {
       "type": "string",
       "value": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('resourceToken')))]"
+    },
+    "ACR_NAME": {
+      "type": "string",
+      "value": "[variables('registryName')]"
+    },
+    "ACR_LOGIN_SERVER": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ContainerRegistry/registries', variables('registryName')), '2023-07-01').loginServer]"
     }
   }
 }

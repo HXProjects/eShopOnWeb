@@ -64,6 +64,53 @@ resource orderNotificationServiceBusConnection 'Microsoft.Web/connections@2016-0
   }
 }
 
+
+var token = uniqueString(resourceGroup().id, environmentName)
+var registryName = 'acr${token}'
+var publicApiImage = 'DOCKER|${registry.properties.loginServer}/eshoppublicapi:latest'
+var publicApiContainerSettings = {
+  WEBSITES_PORT: '8080'
+  WEBSITES_ENABLE_APP_SERVICE_STORAGE: 'false'
+  DOCKER_REGISTRY_SERVER_URL: 'https://${registry.properties.loginServer}'
+  DOCKER_REGISTRY_SERVER_USERNAME: registry.listCredentials().username
+  DOCKER_REGISTRY_SERVER_PASSWORD: registry.listCredentials().passwords[0].value
+}
+
+var tags = {
+  'azd-env-name': environmentName
+}
+
+resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
+  name: registryName
+  location: location2
+  tags: tags
+  sku: {
+    name: 'Basic'
+  }
+  properties: {
+    adminUserEnabled: true
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+/*
+var commonSettings = {
+  ASPNETCORE_ENVIRONMENT: 'Production'
+  ASPNETCORE_URLS: 'http://+:8080'
+  ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
+  WEBSITES_PORT: '8080'
+  WEBSITES_ENABLE_APP_SERVICE_STORAGE: 'true'
+  UseOnlyInMemoryDatabase: 'false'
+  UseVault: 'false'
+  InitializeDatabaseOnStartup: 'false'
+  baseUrls__apiBase: '${apiUrl}/api/'
+  Logging__LogLevel__Default: 'Information'
+  Logging__LogLevel__Microsoft: 'Warning'
+  'Logging__LogLevel__Microsoft.Hosting.Lifetime': 'Information'
+  APPLICATIONINSIGHTS_CONNECTION_STRING: deployApps ? applicationInsights.properties.ConnectionString : ''
+}
+*/
+
 resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
   name: 'logic-order-failure-${resourceToken}'
   location: location
@@ -186,7 +233,6 @@ resource orderFailureNotification 'Microsoft.Logic/workflows@2019-05-01' = {
 
 var abbrs = loadJsonContent('./abbreviations.json')
 var resourceToken = toLower(environmentName)
-var tags = { 'azd-env-name': environmentName }
 var quotedSqlAppPassword = replace(sqlAppPassword, '"', '""')
 var catalogConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${catalogDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
 var identityConnectionString = 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Database=${identityDatabase.name};User ID=eshop_app;Password="${quotedSqlAppPassword}";Encrypt=True;TrustServerCertificate=False;'
@@ -504,6 +550,22 @@ module appServicePlan1 './core/host/appserviceplan.bicep' = {
   }
 }
 
+// App Service Plan — Region 2, Linux (PublicApi container)
+module appServicePlanApi './core/host/appserviceplan.bicep' = {
+  name: 'appserviceplanapi'
+  params: {
+    name: '${abbrs.webServerFarms}api-${resourceToken}'
+    location: location2
+    tags: tags
+    kind: 'linux'
+    reserved: true
+    sku: {
+      name: 'S1'
+    }
+  }
+}
+
+
 module orderItemsReserver './core/host/appservice.bicep' = {
   name: 'orderItemsReserver'
   params: {
@@ -577,7 +639,7 @@ resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/rol
   }
 }
 
-// App Service Plan — Region 2 (Web #2 + PublicApi)
+// App Service Plan — Region 2 (Web #2)
 module appServicePlan2 './core/host/appserviceplan.bicep' = {
   name: 'appserviceplan2'
   params: {
@@ -799,7 +861,7 @@ resource web2StagingServiceBusSender 'Microsoft.Authorization/roleAssignments@20
   }
 }
 
-// PublicApi App — Region 2
+// PublicApi App — Region 2,  Linux container
 module publicApi './core/host/appservice.bicep' = {
   name: 'publicapi'
   params: {
@@ -807,18 +869,20 @@ module publicApi './core/host/appservice.bicep' = {
     name: '${abbrs.webSitesAppService}api-${resourceToken}'
     location: location2
     tags: union(tags, { 'azd-service-name': 'publicapi' })
-    appServicePlanId: appServicePlan2.outputs.id
+    appServicePlanId: appServicePlanApi.outputs.id
     applicationInsightsName: applicationInsights.name
-    runtimeName: 'dotnetcore'
-    runtimeVersion: '10.0'
-    numberOfWorkers: 3
-    appSettings: {
+    kind: 'app,linux,container'
+    runtimeName: 'custom'
+    runtimeVersion: ''
+    linuxFxVersion: publicApiImage
+    enableOryxBuild: false
+    appSettings: union(publicApiContainerSettings, {
       UseOnlyInMemoryDatabase: 'false'
       UseVault: 'false'
       InitializeDatabaseOnStartup: 'false'
       ConnectionStrings__CatalogConnection: catalogConnectionReference
       ConnectionStrings__IdentityConnection: identityConnectionReference
-    }
+    })
   }
 }
 
@@ -827,43 +891,46 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   name: '${abbrs.webSitesAppService}api-${resourceToken}/staging'
   location: location2
   tags: union(tags, { 'azd-service-name': 'publicapi' })
-  kind: 'app'
+  kind: 'app,linux,container'
   identity: {
     type: 'SystemAssigned'
   }
   properties: {
-    serverFarmId: appServicePlan2.outputs.id
+    serverFarmId: appServicePlanApi.outputs.id
     siteConfig: {
-      netFrameworkVersion: 'v10.0'
+      linuxFxVersion: publicApiImage
       alwaysOn: true
       ftpsState: 'FtpsOnly'
       minTlsVersion: '1.2'
-      appSettings: [
-        {
-          name: 'UseOnlyInMemoryDatabase'
-          value: 'false'
-        }
-        {
-          name: 'UseVault'
-          value: 'false'
-        }
-        {
-          name: 'InitializeDatabaseOnStartup'
-          value: 'false'
-        }
-        {
-          name: 'ConnectionStrings__CatalogConnection'
-          value: catalogConnectionReference
-        }
-        {
-          name: 'ConnectionStrings__IdentityConnection'
-          value: identityConnectionReference
-        }
-        {
-          name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
-          value: applicationInsights.properties.ConnectionString
-        }
-      ]
+      appSettings: concat(
+        map(items(publicApiContainerSettings), s => { name: s.key, value: s.value }),
+        [
+          {
+            name: 'UseOnlyInMemoryDatabase'
+            value: 'false'
+          }
+          {
+            name: 'UseVault'
+            value: 'false'
+          }
+          {
+            name: 'InitializeDatabaseOnStartup'
+            value: 'false'
+          }
+          {
+            name: 'ConnectionStrings__CatalogConnection'
+            value: catalogConnectionReference
+          }
+          {
+            name: 'ConnectionStrings__IdentityConnection'
+            value: identityConnectionReference
+          }
+          {
+            name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
+            value: applicationInsights.properties.ConnectionString
+          }
+        ]
+      )
     }
     httpsOnly: true
   }
@@ -872,7 +939,7 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   ]
 }
 
-// Auto-scale for App Service Plan 2 (covers Web #2 + PublicApi)
+// Auto-scale for App Service Plan 2 (covers Web #2)
 resource autoScalePlan2 'Microsoft.Insights/autoscalesettings@2022-10-01' = {
   name: 'autoscale-plan2-${resourceToken}'
   location: location2
@@ -1001,3 +1068,5 @@ output PUBLICAPI_URL string = publicApi.outputs.uri
 output TRAFFIC_MANAGER_URL string = 'https://${trafficManagerProfile.properties.dnsConfig.fqdn}'
 output APPLICATIONINSIGHTS_RESOURCE_ID string = applicationInsights.id
 output LOG_ANALYTICS_WORKSPACE_ID string = logAnalyticsWorkspace.id
+output ACR_NAME string = registry.name
+output ACR_LOGIN_SERVER string = registry.properties.loginServer
