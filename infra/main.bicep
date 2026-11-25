@@ -532,21 +532,6 @@ module appServicePlan1 './core/host/appserviceplan.bicep' = {
   }
 }
 
-// App Service Plan — Region 2, Linux (PublicApi container)
-module appServicePlanApi './core/host/appserviceplan.bicep' = {
-  name: 'appserviceplanapi'
-  params: {
-    name: '${abbrs.webServerFarms}api-${resourceToken}'
-    location: location2
-    tags: tags
-    kind: 'linux'
-    reserved: true
-    sku: {
-      name: 'S1'
-    }
-  }
-}
-
 
 module orderItemsReserver './core/host/appservice.bicep' = {
   name: 'orderItemsReserver'
@@ -621,13 +606,15 @@ resource orderFailureNotificationServiceBusReceiver 'Microsoft.Authorization/rol
   }
 }
 
-// App Service Plan — Region 2 (Web #2)
+// App Service Plan — Region 2, Linux (Web #2 + PublicApi container)
 module appServicePlan2 './core/host/appserviceplan.bicep' = {
   name: 'appserviceplan2'
   params: {
     name: '${abbrs.webServerFarms}2-${resourceToken}'
     location: location2
     tags: tags
+    kind: 'linux'
+    reserved: true
     perSiteScaling: true
     sku: {
       name: 'S1'
@@ -718,14 +705,14 @@ resource web2StagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   name: '${abbrs.webSitesAppService}web2-${resourceToken}/staging'
   location: location2
   tags: union(tags, { 'azd-service-name': 'web2' })
-  kind: 'app'
+  kind: 'app,linux'
   identity: {
     type: 'SystemAssigned'
   }
   properties: {
     serverFarmId: appServicePlan2.outputs.id
     siteConfig: {
-      netFrameworkVersion: 'v10.0'
+      linuxFxVersion: 'DOTNETCORE|10.0'
       alwaysOn: true
       ftpsState: 'FtpsOnly'
       minTlsVersion: '1.2'
@@ -776,6 +763,7 @@ module web2 './core/host/appservice.bicep' = {
     location: location2
     tags: union(tags, { 'azd-service-name': 'web2' })
     appServicePlanId: appServicePlan2.outputs.id
+    kind: 'app,linux'
     runtimeName: 'dotnetcore'
     runtimeVersion: '10.0'
     appSettings: {
@@ -851,7 +839,7 @@ module publicApi './core/host/appservice.bicep' = {
     name: '${abbrs.webSitesAppService}api-${resourceToken}'
     location: location2
     tags: union(tags, { 'azd-service-name': 'publicapi' })
-    appServicePlanId: appServicePlanApi.outputs.id
+    appServicePlanId: appServicePlan2.outputs.id
     applicationInsightsName: applicationInsights.name
     kind: 'app,linux,container'
     runtimeName: 'custom'
@@ -878,7 +866,7 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
     type: 'SystemAssigned'
   }
   properties: {
-    serverFarmId: appServicePlanApi.outputs.id
+    serverFarmId: appServicePlan2.outputs.id
     siteConfig: {
       linuxFxVersion: publicApiImage
       alwaysOn: true
@@ -921,7 +909,7 @@ resource publicApiStagingSlot 'Microsoft.Web/sites/slots@2022-03-01' = {
   ]
 }
 
-// Auto-scale for App Service Plan 2 (covers Web #2)
+// Auto-scale for App Service Plan 2 (covers Web #2 + PublicApi)
 resource autoScalePlan2 'Microsoft.Insights/autoscalesettings@2022-10-01' = {
   name: 'autoscale-plan2-${resourceToken}'
   location: location2
